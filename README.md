@@ -45,32 +45,26 @@
 - One script hook, either [ViceHook](https://github.com/0x000NULL/vicehook) 0.9.0+ or [VISE](https://github.com/letilav0/VISE) 0.5.0+ (VISE is what [GTA 6 Custom Radio Station](https://github.com/kunaiss/GTA-6-Custom-Radio-Station) installs)
 - Real RPM and gear require game build Xbox Series 1.0.2.1
 
-### Option A: installer (easiest)
+### Which download
 
-- Download `LarpSpeedometer-1.0.3-installer.zip`, extract the whole zip anywhere, and double-click `Install-LarpSpeedometer.cmd`.
-- It finds the LarpCity folder (or asks for it), refuses to run while the game is open, and detects the script hook:
-  - VISE or ViceHook present: installs the mod only.
-  - Neither present: also installs ViceHook 0.9.0.
-- Updating keeps an existing `hud.ini` (settings and layout). The same script offers an uninstall.
-- It only copies files into the LarpCity folder: no downloads, no registry changes, no admin rights. It is a plain-text script; its source is [`installer/Install-LarpSpeedometer.cmd`](https://github.com/Miatafreak-LC-Mods/LarpSpeedometer/blob/main/installer/Install-LarpSpeedometer.cmd).
-- Windows may show a "Windows protected your PC" prompt for a downloaded script (More info > Run anyway). If you prefer not to run a script, use Option B.
+The mod needs one script hook: ViceHook **or** VISE (two different script hooks). Pick by what you already have. Downloads are on the [Releases](https://github.com/Miatafreak-LC-Mods/LarpSpeedometer/releases) page.
 
-### Option B: manual, pick a zip
-
-#### Which zip
-
-ViceHook and VISE are two **different** script hooks. The mod runs on either one, and you need exactly one of them. (VISE ships a compatibility file that is also named `ViceHook.dll`, so go by the folder, not the file name.)
-
-| Your setup | How to tell | Download from [Releases](https://github.com/Miatafreak-LC-Mods/LarpSpeedometer/releases) |
+| Option # | Download | Description |
 |---|---|---|
-| **No script hook** | no `ViceHook.dll` in `mods` and no `vise_core.dll` in `bin` | `LarpSpeedometer-1.0.3-with-ViceHook.zip` (installs ViceHook for you) |
-| **ViceHook** | `mods\ViceHook.dll` exists | `LarpSpeedometer-1.0.3.zip` |
-| **VISE**, which includes everyone who installed [GTA 6 Custom Radio Station](https://github.com/kunaiss/GTA-6-Custom-Radio-Station) (its installer sets up VISE) | `bin\vise_core.dll` exists | `LarpSpeedometer-1.0.3.zip` |
+| 1 | `LarpSpeedometer-1.0.3-installer.zip` | **Automatic install.** Detects your setup and installs the right files: the mod only if you already have VISE or ViceHook, or the mod plus ViceHook 0.9.0 if you have no script hook.<br><br>Extract the zip and run `Install-LarpSpeedometer.cmd`. |
+| 2 | `LarpSpeedometer-1.0.3.zip` | **Manual install.** Mod only. Use it if you already have VISE (`bin\vise_core.dll`) or ViceHook (`mods\ViceHook.dll`); your script hook is left alone. VISE is what [GTA 6 Custom Radio Station](https://github.com/kunaiss/GTA-6-Custom-Radio-Station) installs. |
+| 3 | `LarpSpeedometer-1.0.3-with-ViceHook.zip` | **Manual install.** Mod plus ViceHook 0.9.0. Use it only if you have no script hook. |
 
-- Do **not** use the `with-ViceHook` zip if you have VISE or ViceHook already. It would add a second script hook, and the two conflict.
-- Tested with VISE 0.5.0 and GTA 6 Custom Radio Station 1.7.3 running together with this mod.
+Do not use option 3 if you already have VISE or ViceHook: two script hooks conflict.
 
-#### Where the files go
+### Option 1: what the installer does
+
+- Finds the LarpCity folder (or asks for it) and refuses to run while the game is open.
+- Updating keeps an existing `hud.ini` (settings and layout). The same script offers an uninstall.
+- Only copies files into the LarpCity folder: no downloads, no registry changes, no admin rights. It is a plain-text script; its source is [`installer/Install-LarpSpeedometer.cmd`](installer/Install-LarpSpeedometer.cmd).
+- Windows may show a "Windows protected your PC" prompt for a downloaded script (More info > Run anyway). To avoid running a script, use option 2 or 3.
+
+### Options 2 and 3: where the files go
 
 - Extract the zip into the **LarpCity root folder**: the folder that contains `bin` and `mods` (commonly `%LOCALAPPDATA%\CNF-Larp-Community`, or wherever LarpCity was unpacked).
 - Let it merge into the existing `bin` and `mods` folders. Resulting layout:
@@ -89,14 +83,14 @@ ViceHook and VISE are two **different** script hooks. The mod runs on either one
 ### Steps
 
 1. Close the game.
-2. Extract the correct zip into the LarpCity root folder.
+2. Option 1: run `Install-LarpSpeedometer.cmd`. Options 2 and 3: extract the zip into the LarpCity root folder.
 3. Launch the game. The HUD appears when you enter a vehicle.
 
 ### Troubleshooting
 
 - `mods\speedo\hud.log`: renderer start-up and swap chain hook status.
 - `mods\ViceHook.log` or `bin\vise.log`: lines prefixed `Speedometer:` report plugin start-up.
-- Verified in game with ViceHook 0.9.0, and with VISE 0.5.0 running alongside the GTA 6 Custom Radio mod.
+- Verified in game with ViceHook 0.9.0, and with VISE 0.5.0 running alongside GTA 6 Custom Radio Station 1.7.3.
 
 ## Upcoming Features
 
