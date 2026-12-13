@@ -11,12 +11,13 @@ exit /b %ERRORLEVEL%
 
 # LarpCity Speedometer installer
 #   Double-click:                          menu
-#   Install-LarpSpeedometer.cmd /install   "<LarpCity folder>" [/quiet]
+#   Install-LarpSpeedometer.cmd /install   "<LarpCity folder>" [/quiet]   (keeps your settings)
+#   Install-LarpSpeedometer.cmd /classic   "<LarpCity folder>" [/quiet]   (the original dials on every vehicle)
 #   Install-LarpSpeedometer.cmd /uninstall "<LarpCity folder>" [/quiet]   (/quiet keeps your settings)
 # It copies files into the LarpCity folder and nothing else: no downloads, no registry, no admin rights.
 
 $ErrorActionPreference = 'Stop'
-$Version = '1.0.4'
+$Version = '1.0.5'
 $Here    = Split-Path -Parent $env:LSP_SELF
 $Files   = Join-Path $Here 'files'
 $Mode    = "$env:LSP_A1".ToLower()
@@ -108,11 +109,47 @@ function Put($from, $to) {
     Say ("  {0}  {1}" -f $(if ($was) { 'updated  ' } else { 'added    ' }), $to)
 }
 
-function Install($root) {
+# One setting in hud.ini: changes the line if the key is there, adds it if not. Everything else in the file stays.
+function Set-Ini($path, $key, $value) {
+    $lines = @(Get-Content -LiteralPath $path)
+    $done = $false
+    $out = foreach ($line in $lines) {
+        if (-not $done -and $line -match ('^\s*' + [regex]::Escape($key) + '\s*=')) { $done = $true; "$key=$value" } else { $line }
+    }
+    if (-not $done) { $out = @($out) + "$key=$value" }
+    Set-Content -LiteralPath $path -Value $out -Encoding ASCII
+    Say "  set        $key=$value"
+}
+
+function Ask($question, $choices) {
+    Say ''
+    Say $question 'White'
+    for ($i = 0; $i -lt $choices.Count; $i++) { Say ("  [{0}] {1}" -f ($i + 1), $choices[$i]) }
+    while ($true) {
+        $a = Read-Host ("Choose 1-{0} (Enter = 1)" -f $choices.Count)
+        if (-not "$a".Trim()) { return 1 }
+        $n = 0
+        if ([int]::TryParse($a, [ref]$n) -and $n -ge 1 -and $n -le $choices.Count) { return $n }
+    }
+}
+
+# $setup: 'keep' (settings stay as they are), 'classic' (the original dials on every vehicle) or 'custom' (asks)
+function Install($root, $setup) {
     foreach ($need in 'mods\SpeedoHUD.dll', 'mods\Speedometer.asi', 'mods\speedo\hud.bin', 'mods\speedo\hud.ini', 'vicehook\ViceHook.dll') {
         if (-not (Test-Path -LiteralPath (Join-Path $Files $need))) { Fail "the installer's own file 'files\$need' is missing. Extract the whole zip first, then run this again." }
     }
     if (Test-GameRunning $root) { Fail 'the game is running. Close it and run this again.' }
+
+    $settings = @{}
+    if ($setup -eq 'classic') { $settings['class_themes'] = '0' }
+    if ($setup -eq 'custom') {
+        $a = Ask 'Should the dials change with the vehicle you drive?' @('Yes: sedans, SUVs, muscle cars, sports cars, trucks and pickups each get their own dials', 'No: the original dials on every vehicle')
+        $settings['class_themes'] = @('1', '0')[$a - 1]
+        $a = Ask 'How should the speed and gear numbers look?' @('Automatic: red LED digits on modern vehicles, plain numbers on classic ones', 'Red LED digits on every vehicle', 'Plain numbers on every vehicle')
+        $settings['led'] = @('auto', 'on', 'off')[$a - 1]
+        $a = Ask 'How solid should the background of the dials be?' @('Solid', 'Half see-through', 'No background, only the markings and needle')
+        $settings['background'] = @('100', '50', '0')[$a - 1]
+    }
 
     $mods = Join-Path $root 'mods'
     $hasVise = Test-Path -LiteralPath (Join-Path $root 'bin\vise_core.dll')
@@ -131,10 +168,11 @@ function Install($root) {
             Put (Join-Path $Files 'vicehook\ViceHook.dll') (Join-Path $mods 'ViceHook.dll')
             Put (Join-Path $Files 'vicehook\ViceHook-LICENSE.txt') (Join-Path $mods 'ViceHook-LICENSE.txt')
         }
+        $now = @('mods\SpeedoHUD.dll', 'mods\Speedometer.asi')      # what this version installs, for the list kept in mods\speedo
         Put (Join-Path $Files 'mods\SpeedoHUD.dll') (Join-Path $mods 'SpeedoHUD.dll')
         Put (Join-Path $Files 'mods\Speedometer.asi') (Join-Path $mods 'Speedometer.asi')
         $visePlugin = Join-Path $root 'bin\plugins\Speedometer.asi'
-        if ($hasVise -or (Test-Path -LiteralPath $visePlugin)) { Put (Join-Path $Files 'mods\Speedometer.asi') $visePlugin }
+        if ($hasVise -or (Test-Path -LiteralPath $visePlugin)) { Put (Join-Path $Files 'mods\Speedometer.asi') $visePlugin; $now += 'bin\plugins\Speedometer.asi' }
 
         $speedo = Join-Path $mods 'speedo'
         $ini = Join-Path $speedo 'hud.ini'
@@ -143,12 +181,29 @@ function Install($root) {
             $rel = $_.FullName.Substring((Join-Path $Files 'mods\speedo').Length + 1)
             if ($rel -ieq 'hud.ini' -and $keptIni) { Say "  kept       $ini (your settings and layout)" 'DarkGray' }
             else { Put $_.FullName (Join-Path $speedo $rel) }
+            if ($rel -ine 'hud.ini') { $now += "mods\speedo\$rel" }
         }
+        foreach ($key in $settings.Keys) { Set-Ini $ini $key $settings[$key] }
+
+        # Files an earlier version of this installer put here and this version no longer has are removed.
+        # Only files on its own list: never your settings, never anything it did not install.
+        $list = Join-Path $speedo 'installed-files.txt'
+        if (Test-Path -LiteralPath $list) {
+            foreach ($old in @(Get-Content -LiteralPath $list)) {
+                $old = "$old".Trim()
+                if (-not $old -or $old -match '\.\.' -or $old -notmatch '^(mods\\speedo\\|mods\\SpeedoHUD\.dll$|mods\\Speedometer\.asi$|bin\\plugins\\Speedometer\.asi$)') { continue }
+                if ($old -imatch '\\hud\.ini$' -or ($now -icontains $old)) { continue }
+                $path = Join-Path $root $old
+                if (Test-Path -LiteralPath $path -PathType Leaf) { Remove-Item -LiteralPath $path -Force; Say "  removed    $path (from an earlier version)" }
+            }
+        }
+        Set-Content -LiteralPath $list -Value $now -Encoding ASCII
     } catch {
         Fail "$($_.Exception.Message). The install is incomplete: close the game and anything using these files, then run this again."
     }
     Say ''
     Say 'Done. Start the game and get in a vehicle.' 'Green'
+    if ($setup -eq 'classic') { Say 'Classic: the original dials on every vehicle. Run this again and pick Custom to change that.' }
     Say 'Arrange the dials with the number pad: * starts and ends arrange mode. More in mods\speedo\README.txt.'
 }
 
@@ -181,18 +236,22 @@ function Uninstall($root) {
 Say "LarpCity Speedometer $Version" 'Cyan'
 if (-not $Mode) {
     Say ''
-    Say '  [1] Install or update'
-    Say '  [2] Uninstall'
+    Say '  [1] Install or update   dials that change with the vehicle; if you had the mod, your settings stay'
+    Say '  [2] Classic             the original dials on every vehicle'
+    Say '  [3] Custom              answer three questions and choose for yourself'
+    Say '  [4] Uninstall'
     Say '  [Q] Quit'
     $pick = Read-Host 'Choose'
-    if ($pick -eq '1') { $Mode = '/install' } elseif ($pick -eq '2') { $Mode = '/uninstall' } else { exit 0 }
+    $Mode = @{ '1' = '/install'; '2' = '/classic'; '3' = '/custom'; '4' = '/uninstall' }["$pick".Trim()]
+    if (-not $Mode) { exit 0 }
 }
-if ($Mode -ne '/install' -and $Mode -ne '/uninstall') { Fail "unknown option '$Mode'. Use /install or /uninstall." }
+if ('/install', '/classic', '/custom', '/uninstall' -notcontains $Mode) { Fail "unknown option '$Mode'. Use /install, /classic or /uninstall." }
+if ($Mode -eq '/custom' -and $Quiet) { Fail '/custom asks questions, so it cannot be used with /quiet.' }
 if ($Target) {
     $Root = Resolve-Root $Target
     if (-not $Root) { Fail "'$Target' is not a LarpCity folder (no bin\larp.exe in it)." }
 } elseif ($Quiet) { Fail 'with /quiet the LarpCity folder must be given.' }
 else { $Root = Choose-Root }
 
-if ($Mode -eq '/install') { Install $Root } else { Uninstall $Root }
+if ($Mode -eq '/uninstall') { Uninstall $Root } else { Install $Root @{ '/install' = 'keep'; '/classic' = 'classic'; '/custom' = 'custom' }[$Mode] }
 Finish 0

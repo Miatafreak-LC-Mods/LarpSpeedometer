@@ -73,6 +73,7 @@ static void StartSearch() {
     if (t) CloseHandle(t); else InterlockedExchange(&g_state, 3);
 }
 
+} static unsigned g_vehClass = 0; namespace engine {
 // Call every tick. Gives revs 0..1 (or -1) and the gear (or 0) of the car the player drives.
 static void Update(bool inCar, uint64_t car, float speedMs, float* rpm, int* gear) {
     *rpm = -1.f; *gear = 0;
@@ -327,13 +328,15 @@ static void ScriptMain() {
         bool inCar = veh.valid();
         {   // research for automatic themes: note each vehicle's model and class once, when the player gets in
             static uint64_t lastVeh = 0;
+            if (!inCar) g_vehClass = 0;
             uint64_t id = inCar ? ((uint64_t)veh.a ^ ((uint64_t)veh.b << 32)) : 0;
             if (id != lastVeh) {
                 lastVeh = id;
                 if (inCar) {
+                    const unsigned cls = (unsigned)vh::invoke<Hash>(0xB9A1D69F41F0839Eull, veh);   // VEHICLE::GET_VEHICLE_CLASS, the scanner's Type
+                    g_vehClass = cls < 1000 ? cls + 1 : 0;
                     char line[128];
-                    snprintf(line, sizeof line, "Speedometer: vehicle model %08X class %08X", (unsigned)ENTITY::GET_ENTITY_MODEL(veh),
-                             (unsigned)vh::invoke<Hash>(0xB9A1D69F41F0839Eull, veh));   // VEHICLE::GET_VEHICLE_CLASS
+                    snprintf(line, sizeof line, "Speedometer: vehicle model %08X class %u", (unsigned)ENTITY::GET_ENTITY_MODEL(veh), cls);
                     logLine(line);
                 }
             }
@@ -381,7 +384,9 @@ static void ScriptMain() {
         if (shared) {
             if (dt > 0.001f) rate += ((mph - prevMph) / dt - rate) * 0.35f;
             prevMph = mph;
-            shared->inCar = inCar ? 1u : 0u;
+            // The game's own pause state (start menu, map): any flag set and the dials go away, as the game's HUD does.
+            const bool paused = (vh::invoke<int>(0x720E1FEEB8C2F549ull) & 0xFF) != 0;   // MISC::_GET_PAUSE_STATE_FLAGS
+            shared->inCar = inCar && !paused ? 1u : 0u;
             shared->mph = mph;
             shared->mphRate = inCar ? rate : 0.f;
             shared->condition = cond;
@@ -389,6 +394,7 @@ static void ScriptMain() {
             engine::Update(inCar, (uint64_t)veh.a ^ ((uint64_t)veh.b << 32), speed, &rpm, &gear);
             shared->rpm = rpm;
             shared->gear = gear;
+            shared->vehClass = inCar ? g_vehClass : 0;
             strncpy_s(shared->heading, heading, _TRUNCATE);
             shared->scriptTick = GetTickCount();
             shared->magic = kSpeedoMagic;

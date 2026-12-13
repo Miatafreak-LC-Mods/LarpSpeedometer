@@ -1,14 +1,17 @@
 """Makes the artwork for SpeedoHUD.dll (the in-game renderer), one set per theme:
 
-  <out>\<theme>.bin   1024x3072 premultiplied RGBA: the dial plate (1024x839, top), its markings (at y=1024), the tachometer
-                      plate (512x512 at 0,2048) and its markings (at 512,2048), and a glyph row
-                      "0123456789NESW" (72x96 cells at y=864). The needle and the condition arc are
-                      drawn by the mod's shader, so they are not in here.
-  <out>\<theme>.ini   colours the shader needs (needle)
-  <out>\<theme>-mockup.png   what it looks like at 67 mph, over a stand-in background
+  <out>\<theme>.bin   1024x3072 premultiplied RGBA:
+                        y=0     speedometer plate (1024x839)        y=864   glyph row "0123456789NESW" (72x96 cells)
+                        y=1024  speedometer markings                y=1888  glyph row "R"
+                        y=2048  tachometer plate (512x512) and, at x=512, its markings
+                        y=2560  LED row: seven-segment 0-9, r, n and all segments (76x128 cells)
+                        y=2704  LED windows: one digit (92x128 at x=0) and three digits (216x128 at x=100)
+                      The needles and the condition arc are drawn by the mod's shader, so they are not in here.
+  <out>\<theme>.ini   what the mod needs to know about the theme: needle colour, tachometer scale, speedometer range, LED readouts
 
-A theme is a dict below: add one to add a look (say, per vehicle class).
-Usage: python make_hud_atlas.py <output folder>
+A theme is a dict below. The mod picks one by the game's vehicle class (the scanner's Type); "tuner" is also hud.bin, the
+look for every class without a theme of its own.
+Usage: python make_hud_atlas.py <output folder> [theme ...]
 """
 import math
 import os
@@ -18,54 +21,70 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 OUT = sys.argv[1]
 AW, AH, FACE_H = 1024, 3072, 839
-TACH_Y, TACH = 2048, 512   # tachometer: plate at (0, TACH_Y), markings at (TACH, TACH_Y)
-# the tachometer's scale is part of the theme: tach_max (x1000 rpm at the end of the dial) and tach_red (where the red starts).
-# The game only has revs from idle to limit, so the mod puts the limit a little way into the red, whatever the numbers.
-MARKS_Y = 1024          # the markings layer sits below the plate, so the plate can have its own opacity
+TACH_Y, TACH = 2048, 512
+MARKS_Y = 1024
 GLYPH_Y, GLYPH_W, GLYPH_H, GLYPH_FONT = 864, 72, 96, 74
-GLYPH_Y2 = 1888         # second glyph row (the first holds 14): R for reverse
+GLYPH_Y2 = 1888
+LED_Y, LED_W, LED_H, LED_DIGIT_H, LED_ADV, LED_PAD = 2560, 76, 128, 84, 58, 8     # the same numbers are in SpeedoHUD.cpp
+LED_WIN_Y, LED_WIN3_X = 2704, 100
 SS = 3
-S = FACE_H * SS
-W = AW * SS
-C = (S / 2, S / 2)
-R = S * 0.47
-MAX_MPH = 160
 START, SWEEP = 225.0, 270.0
-REDLINE = 130
-ARC_R = R * 1.09
 ARC_FROM, ARC_TO = -42.0, 42.0
+F = "C:/Windows/Fonts/"
 
+ALU = [(1.0, (60, 62, 66, 255)), (0.983, (205, 208, 212, 255)), (0.951, (120, 123, 128, 255)), (0.936, (20, 20, 22, 255))]
+# rim: rings from the outside in, as (radius, colour), radius 1 = the dial's edge; the last one is the face.
+# tick: inner end of the long / middle / short marks, then their widths. redstyle: arc, wedge, blocks or dash.
 THEMES = {
-    # modern import look: see-through face, lime markings, yellow needle
-    "tuner": dict(font="C:/Windows/Fonts/bahnschrift.ttf", weight=600,
-                  rim=(150, 155, 160, 150), face=(14, 16, 18, 165),
-                  mark=(170, 230, 60), number=(170, 230, 60), red=(235, 55, 45), red_text=(255, 110, 95),
-                  label=(200, 200, 200), needle=(240, 225, 40), minor_step=2, tach_max=8, tach_red=6.5),
-    # classic American look: chrome rim, black face, cream numerals, orange-red needle
-    "muscle": dict(font="C:/Windows/Fonts/georgiab.ttf", weight=None,
-                   rim=(214, 216, 220, 235), face=(8, 8, 9, 225),
-                   mark=(238, 230, 205), number=(238, 230, 205), red=(200, 40, 30), red_text=(238, 230, 205),
-                   label=(238, 230, 205), needle=(245, 90, 30), minor_step=5, tach_max=8, tach_red=6.5),
+    # modern import look: see-through face, lime markings, yellow needle. Also hud.bin.
+    "tuner": dict(rim=[(1.0, (150, 155, 160, 150)), (0.975, (14, 16, 18, 165))], rim_solid=False,
+                  font=("bahnschrift.ttf", 600), num=0.223, s_num=0.16, num_r=0.60, s_num_r=0.63,
+                  mark=(170, 230, 60), red_c=(235, 55, 45), red_text=(255, 110, 95), tick=(0.76, 0.83, 0.885, 0.011, 0.007, 0.004),
+                  redstyle="arc", needle=(240, 225, 40), labels=("x1000", "rpm", "mph"), label_c=(200, 200, 200),
+                  tach_max=8, tach_red=6.5, speed_max=160, speed_red=130, speed_minor=2, led=0),
+    # modern commuter car: plain and thin
+    "sedan": dict(rim=[(1.0, (70, 74, 80, 255)), (0.968, (18, 19, 22, 235))], font=("segoeui.ttf", None), num=0.20, s_num=0.15, num_r=0.62, s_num_r=0.66,
+                  mark=(235, 238, 242), red_c=(225, 50, 45), tick=(0.80, 0.86, 0.895, 0.009, 0.005, 0.003),
+                  redstyle="arc", needle=(240, 60, 50), labels=("1/min x 1000", "", "mph"), label_c=(200, 204, 210),
+                  tach_max=7, tach_red=6, speed_max=140, led=1),
+    # chunky off-roader: heavy numerals and ticks, amber redline
+    "suv": dict(rim=[(1.0, (40, 42, 44, 255)), (0.936, (60, 62, 64, 255)), (0.904, (16, 17, 18, 235))], font=("bahnschrift.ttf", 700), num=0.27, s_num=0.19, num_r=0.58, s_num_r=0.64,
+                mark=(245, 245, 240), red_c=(255, 140, 0), tick=(0.74, 0.80, 0.84, 0.020, 0.010, 0.006),
+                redstyle="blocks", needle=(255, 150, 20), labels=("RPM", "x1000", "MPH"), label_c=(230, 230, 225),
+                tach_max=6, tach_red=5, speed_max=140, led=1),
+    # classic American look: chrome double rim, cream serif numerals, red wedge, orange needle
+    "muscle": dict(rim=[(1.0, (225, 227, 232, 255)), (0.962, (120, 122, 128, 255)), (0.936, (232, 234, 238, 255)), (0.904, (8, 8, 9, 240))],
+                   font=("georgiab.ttf", None), num=0.255, s_num=0.175, num_r=0.57, s_num_r=0.64,
+                   mark=(240, 232, 205), red_c=(205, 35, 28), tick=(0.76, 0.82, 0.86, 0.013, 0.008, 0.004),
+                   redstyle="wedge", needle=(250, 95, 30), labels=("RPM", "x 1000", "MPH"), label_font="georgiai.ttf", label_c=(240, 232, 205),
+                   tach_max=6, tach_red=5, speed_max=160, led=0),
+    # Italian sports car: solid yellow faces with black numerals, aluminium rim (tach_face / tach_mark apply to both dials)
+    "sport": dict(rim=ALU + [(0.919, (10, 10, 12, 240))], tach_face=(250, 205, 0, 255), tach_mark=(12, 12, 14),
+                  font=("framd.ttf", None), num=0.24, s_num=0.145, num_r=0.62, s_num_r=0.67,
+                  mark=(245, 245, 240), red_c=(215, 25, 30), tick=(0.78, 0.84, 0.875, 0.013, 0.007, 0.004), plain_red=True,
+                  redstyle="arc", needle=(230, 45, 30), labels=("giri/min x 1000", "", "mph"), label_font="framdit.ttf", label_c=(235, 235, 230),
+                  tach_max=10, tach_red=8.5, speed_max=220, led=1),
+    # diesel: numbered in hundreds, green economy band
+    "truck": dict(rim=[(1.0, (150, 152, 150, 255)), (0.957, (30, 31, 30, 255)), (0.936, (12, 13, 12, 240))], font=("ariblk.ttf", None), num=0.18, s_num=0.15, num_r=0.60, s_num_r=0.64,
+                  mark=(250, 250, 245), red_c=(220, 40, 35), tick=(0.77, 0.83, 0.87, 0.016, 0.009, 0.005),
+                  redstyle="arc", needle=(250, 250, 245), labels=("RPM x100", "DIESEL", "MPH"), label_font="arialbi.ttf", label_c=(230, 230, 225),
+                  green=(1.1, 1.6), tach_max=3, tach_red=2.5, speed_max=100, led=1),
+    # 1970s pickup: slab numerals on a warm brown face, dashed redline
+    "pickup": dict(rim=[(1.0, (205, 200, 188, 255)), (0.957, (60, 52, 44, 255)), (0.936, (24, 22, 20, 240))], font=("ROCKB.TTF", None), num=0.265, s_num=0.185, num_r=0.57, s_num_r=0.63,
+                   mark=(240, 225, 190), red_c=(215, 70, 30), tick=(0.75, 0.82, 0.86, 0.016, 0.009, 0.005),
+                   redstyle="dash", needle=(245, 120, 35), labels=("RPM", "X 1000", "MPH"), label_font="ROCK.TTF", label_c=(240, 225, 190),
+                   tach_max=5, tach_red=4, speed_max=120, led=0),
 }
 
 
-def font(t, size, weight=None):
-    f = ImageFont.truetype(t["font"], int(size))
-    if t["weight"]:
-        f.set_variation_by_axes([weight or t["weight"], 100])
+def fnt(name, size, weight=None):
+    f = ImageFont.truetype(F + name, int(size))
+    if weight:
+        f.set_variation_by_axes([weight, 100])
     return f
 
 
-def ang(mph):
-    return math.radians(START - SWEEP * mph / MAX_MPH)
-
-
-def pt(mph, r):
-    a = ang(mph)
-    return (C[0] + r * math.cos(a), C[1] - r * math.sin(a))
-
-
-def with_shadow(layer, blur=S * 0.005, strength=0.8, offset=S * 0.002):
+def with_shadow(layer, blur, offset, strength=0.8):
     a = layer.getchannel("A").filter(ImageFilter.GaussianBlur(blur)).point(lambda v: int(v * strength))
     sh = Image.new("RGBA", layer.size, (0, 0, 0, 0))
     sh.putalpha(a)
@@ -76,167 +95,181 @@ def with_shadow(layer, blur=S * 0.005, strength=0.8, offset=S * 0.002):
     return out
 
 
-def face(t):
-    img = Image.new("RGBA", (W, S), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    cx, cy = C
-    d.ellipse([cx - R, cy - R, cx + R, cy + R], fill=t["rim"])
-    d.ellipse([cx - R * 0.975, cy - R * 0.975, cx + R * 0.975, cy + R * 0.975], fill=t["face"])
+def dial(t, size, cx, cy, r, vmax, red, major, mid, minor, label_of, num_size, num_r, mark, face=None):
+    """One dial on a canvas of `size`: returns (plate, markings). Values run 0..vmax over the 270 degree sweep."""
+    plate = Image.new("RGBA", size, (0, 0, 0, 0))
+    marks = Image.new("RGBA", size, (0, 0, 0, 0))
+    solid = t.get("rim_solid", True)                 # a see-through theme keeps its rim on the plate, so it fades with it
+    pd, md = ImageDraw.Draw(plate), ImageDraw.Draw(marks)
+    box = lambda rr: [cx - r * rr, cy - r * rr, cx + r * rr, cy + r * rr]
+    rings = list(t["rim"])
+    if face:
+        rings[-1] = (rings[-1][0], face)
+    for i, (rr, col) in enumerate(rings):
+        last = i == len(rings) - 1
+        if last or not solid:                         # the face (coloured or not) is the plate: hud.ini's background sets how solid it is
+            pd.ellipse(box(rr), fill=col)
+        else:
+            md.ellipse(box(rr), fill=col)
+    if solid:                                         # the rim is a ring: cut the face out of the markings layer
+        hole = Image.new("L", size, 0)
+        ImageDraw.Draw(hole).ellipse(box(t["rim"][-1][0]), fill=255)
+        marks.paste((0, 0, 0, 0), mask=hole)
+        md = ImageDraw.Draw(marks)
+    k = t["rim"][-1][0] / 0.968                       # everything on the face scales with the visible face
+    a_of = lambda v: math.radians(START - SWEEP * v / vmax)
+    p = lambda v, rr: (cx + r * rr * k * math.cos(a_of(v)), cy - r * rr * k * math.sin(a_of(v)))
+    arc = lambda v0, v1, rr, col, w: md.arc(box(rr * k), start=-math.degrees(a_of(v0)), end=-math.degrees(a_of(v1)), fill=col, width=int(r * w * k))
+    t_maj, t_mid, t_min, w_maj, w_mid, w_min = t["tick"]
+    rc, t_out = t["red_c"], 0.93
+    if "green" in t and face is None and vmax == t["tach_max"]:
+        arc(t["green"][0], t["green"][1], 0.90, (60, 190, 80, 230), 0.065)
+    style = t["redstyle"] if red < vmax else "none"
+    if style == "arc":
+        arc(red, vmax, 0.90, rc + (230,), 0.07)
+    if style == "wedge":
+        arc(red, vmax, t_out, rc + (235,), t_out - t_maj + 0.01)
+    if style in ("blocks", "dash"):
+        n_seg = max(3, int(round((vmax - red) / vmax * (30 if style == "blocks" else 60))))
+        for i in range(n_seg):
+            v0 = red + (vmax - red) * i / n_seg
+            v1 = red + (vmax - red) * (i + (0.82 if style == "blocks" else 0.55)) / n_seg
+            arc(v0, v1, t_out if style == "blocks" else 0.90, rc + (240,), 0.10 if style == "blocks" else 0.065)
+    steps = int(round(vmax / minor))
+    for i in range(steps + 1):
+        v = i * minor
+        is_major = abs(v / major - round(v / major)) < 1e-6
+        is_mid = abs(v / mid - round(v / mid)) < 1e-6
+        inred = v >= red - 1e-6
+        col = (255, 255, 255) if inred and style == "wedge" else t.get("red_text", rc) if inred and not t.get("plain_red") else mark
+        md.line([p(v, t_maj if is_major else t_mid if is_mid else t_min), p(v, t_out)],
+                fill=col + (255 if is_major or is_mid else 195,), width=max(1, int(r * 2.128 * (w_maj if is_major else w_mid if is_mid else w_min))))
+    f = fnt(t["font"][0], r * num_size * k, t["font"][1])
+    v = 0.0
+    while v <= vmax + 1e-6:
+        inred = v >= red - 1e-6 and not t.get("plain_red")
+        md.text(p(v, num_r), label_of(v), font=f, fill=(t.get("red_text", rc) if inred else mark) + (255,), anchor="mm")
+        v += major
+    return plate, marks, md
 
-    marks = Image.new("RGBA", (W, S), (0, 0, 0, 0))
-    m = ImageDraw.Draw(marks)
-    ra = R * 0.90
-    deg = lambda v: -math.degrees(ang(v))
-    m.arc([cx - ra, cy - ra, cx + ra, cy + ra], start=deg(REDLINE), end=deg(MAX_MPH), fill=t["red"] + (220,), width=int(R * 0.07))
-    for mph in range(0, MAX_MPH + 1, t["minor_step"]):
-        major, mid = mph % 20 == 0, mph % 10 == 0
-        r_in = R * (0.78 if major else 0.83 if mid else 0.885)
-        width = int(S * (0.009 if major else 0.006 if mid else 0.003))
-        col = (t["mark"] if mph < REDLINE else t["red_text"]) + (255 if (major or mid) else 190,)
-        m.line([pt(mph, r_in), pt(mph, R * 0.93)], fill=col, width=width)
-    f = font(t, S * 0.075)
-    for mph in range(0, MAX_MPH + 1, 20):
-        m.text(pt(mph, R * 0.63), str(mph), font=f, fill=(t["number"] if mph < REDLINE else t["red_text"]) + (255,), anchor="mm")
-    m.text((cx, cy - R * 0.30), "MPH" if t is THEMES["muscle"] else "mph", font=font(t, S * 0.040, 400), fill=t["label"] + (200,), anchor="mm")
-    bw, bh, by = R * 0.34, R * 0.17, cy + R * 0.50
-    m.rounded_rectangle([cx - bw / 2, by - bh / 2, cx + bw / 2, by + bh / 2], radius=int(bh * 0.2),
-                        fill=(0, 0, 0, 170), outline=(90, 95, 100, 200), width=int(S * 0.003))
-    ab = [cx - ARC_R, cy - ARC_R, cx + ARC_R, cy + ARC_R]
-    # condition bar: the full length, faint (70% see-through); the shader draws the solid part over it.
-    # No track and no shadow under it, so it is added after the shadow pass.
-    faint = Image.new("RGBA", (W, S), (0, 0, 0, 0))
-    ImageDraw.Draw(faint).arc(ab, start=-ARC_TO, end=-ARC_FROM, fill=(170, 230, 60, 77), width=int(S * 0.020))
-    ix, iy, ir = cx + ARC_R + S * 0.045, cy, S * 0.032
-    m.ellipse([ix - ir, iy - ir, ix + ir, iy + ir], fill=(0, 0, 0, 200), outline=(220, 220, 220, 220), width=int(S * 0.004))
-    gf = ImageFont.truetype("C:/Windows/Fonts/bahnschrift.ttf", int(S * 0.055))
-    gf.set_variation_by_axes([700, 100])
-    m.text((ix, iy), "+", font=gf, fill=(255, 255, 255, 235), anchor="mm")
-    marks = with_shadow(marks)
+
+def label(md, t, text, x, y, size, col=None):
+    if text:
+        md.text((x, y), text, font=fnt(t.get("label_font", t["font"][0]), size, 400 if t["font"][1] else None), fill=(col or t["label_c"]) + (200,), anchor="mm")
+
+
+def speedo_face(t):
+    S = FACE_H * SS
+    size, cx, cy, r = (AW * SS, S), S / 2, S / 2, S * 0.47
+    top = t["speed_max"]
+    step = 10 if top <= 100 else 20
+    plate, marks, md = dial(t, size, cx, cy, r, top, t.get("speed_red", top + 1), step, step / 2, t.get("speed_minor", 5),
+                            lambda v: str(int(round(v))), t["s_num"] * (0.85 if top / step > 9 else 1), t["s_num_r"], t.get("tach_mark", t["mark"]), face=t.get("tach_face"))
+    k = t["rim"][-1][0] / 0.968
+    label(md, t, t["labels"][2], cx, cy - r * 0.30 * k, S * 0.040, t.get("tach_mark") if t.get("tach_face") else None)
+    bw, bh, by = r * 0.34, r * 0.17, cy + r * 0.50
+    md.rounded_rectangle([cx - bw / 2, by - bh / 2, cx + bw / 2, by + bh / 2], radius=int(bh * 0.2), fill=(0, 0, 0, 170), outline=(90, 95, 100, 200), width=int(S * 0.003))
+    arc_r = r * 1.09
+    ix, iy, ir = cx + arc_r + S * 0.045, cy, S * 0.032
+    md.ellipse([ix - ir, iy - ir, ix + ir, iy + ir], fill=(0, 0, 0, 200), outline=(220, 220, 220, 220), width=int(S * 0.004))
+    md.text((ix, iy), "+", font=fnt("bahnschrift.ttf", S * 0.055, 700), fill=(255, 255, 255, 235), anchor="mm")
+    marks = with_shadow(marks, S * 0.005, S * 0.002, 0.8 if not t.get("tach_face") else 0.35)
+    # condition bar: the full length, faint; the shader draws the solid part over it. No shadow under it.
+    faint = Image.new("RGBA", size, (0, 0, 0, 0))
+    ImageDraw.Draw(faint).arc([cx - arc_r, cy - arc_r, cx + arc_r, cy + arc_r], start=-ARC_TO, end=-ARC_FROM, fill=(170, 230, 60, 77), width=int(S * 0.020))
     marks.alpha_composite(faint)
-    return img.resize((AW, FACE_H), Image.LANCZOS), marks.resize((AW, FACE_H), Image.LANCZOS)
+    return plate.resize((AW, FACE_H), Image.LANCZOS), marks.resize((AW, FACE_H), Image.LANCZOS)
 
 
 def tach_face(t):
-    """The tachometer: 0..tach_max (x1000 rpm), same sweep and style as the speedometer."""
-    TACH_MAX, TACH_RED = float(t["tach_max"]), float(t["tach_red"])
     n = TACH * SS
     c, r = n / 2, n * 0.47
-    a_of = lambda v: math.radians(START - SWEEP * v / TACH_MAX)
-    p_of = lambda v, rr: (c + rr * math.cos(a_of(v)), c - rr * math.sin(a_of(v)))
-    img = Image.new("RGBA", (n, n), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    d.ellipse([c - r, c - r, c + r, c + r], fill=t["rim"])
-    d.ellipse([c - r * 0.975, c - r * 0.975, c + r * 0.975, c + r * 0.975], fill=t["face"])
-    marks = Image.new("RGBA", (n, n), (0, 0, 0, 0))
-    m = ImageDraw.Draw(marks)
-    ra = r * 0.90
-    m.arc([c - ra, c - ra, c + ra, c + ra], start=-math.degrees(a_of(TACH_RED)), end=-math.degrees(a_of(TACH_MAX)),
-          fill=t["red"] + (220,), width=int(r * 0.07))
-    steps = int(TACH_MAX * 10)
-    for i in range(0, steps + 1, 1 if t["minor_step"] <= 2 else 5):
-        v = i / 10
-        major, mid = i % 10 == 0, i % 5 == 0
-        if not mid and i % 2:
-            continue
-        r_in = r * (0.76 if major else 0.83 if mid else 0.885)
-        width = int(n * (0.011 if major else 0.007 if mid else 0.004))
-        col = (t["mark"] if v < TACH_RED else t["red_text"]) + (255 if (major or mid) else 190,)
-        m.line([p_of(v, r_in), p_of(v, r * 0.93)], fill=col, width=width)
-    f = font(t, n * 0.105)
-    for v in range(0, int(TACH_MAX) + 1):
-        m.text(p_of(v, r * 0.60), str(v), font=f, fill=(t["number"] if v < TACH_RED else t["red_text"]) + (255,), anchor="mm")
-    m.text((c, c - r * 0.30), "x1000", font=font(t, n * 0.050, 400), fill=t["label"] + (200,), anchor="mm")
-    m.text((c, c + r * 0.72), "RPM" if t is THEMES["muscle"] else "rpm", font=font(t, n * 0.050, 400), fill=t["label"] + (200,), anchor="mm")
-    return img.resize((TACH, TACH), Image.LANCZOS), with_shadow(marks, blur=n * 0.005, offset=n * 0.002).resize((TACH, TACH), Image.LANCZOS)
+    mx, red = float(t["tach_max"]), float(t["tach_red"])
+    low = mx <= 4                                    # a diesel's scale: numbered in hundreds, every 500
+    plate, marks, md = dial(t, (n, n), c, c, r, mx, red, 0.5 if low else 1, 0.5, 0.1 if low else 0.2,
+                            (lambda v: str(int(round(v * 10)))) if low else (lambda v: str(int(round(v)))),
+                            t["num"] * (0.8 if mx > 9 else 1), t["num_r"], t.get("tach_mark", t["mark"]), face=t.get("tach_face"))
+    k = t["rim"][-1][0] / 0.968
+    lc = t.get("tach_mark") if t.get("tach_face") else None
+    label(md, t, t["labels"][0], c, c - r * 0.30 * k, n * 0.050, lc)
+    label(md, t, t["labels"][1], c, c + r * 0.72 * k, n * 0.050, lc)
+    marks = with_shadow(marks, n * 0.005, n * 0.002, 0.8 if not t.get("tach_face") else 0.35)
+    return plate.resize((TACH, TACH), Image.LANCZOS), marks.resize((TACH, TACH), Image.LANCZOS)
 
 
 def glyphs(chars="0123456789NESW"):
     row = Image.new("RGBA", (AW, GLYPH_H), (0, 0, 0, 0))
     d = ImageDraw.Draw(row)
-    f = ImageFont.truetype("C:/Windows/Fonts/bahnschrift.ttf", GLYPH_FONT)
-    f.set_variation_by_axes([600, 100])
+    f = fnt("bahnschrift.ttf", GLYPH_FONT, 600)
     for i, ch in enumerate(chars):
         d.text((i * GLYPH_W + GLYPH_W / 2, GLYPH_H / 2), ch, font=f, fill=(255, 255, 255, 255), anchor="mm")
     return row
 
 
-def mockup(t, atlas, name):
-    """Draws the needle, arc and readouts the way the shader does, for a preview."""
-    f = atlas.crop((0, 0, AW, FACE_H))
-    f.alpha_composite(atlas.crop((0, MARKS_Y, AW, MARKS_Y + FACE_H)))
-    pad = 40
-    th = int(FACE_H * 0.72)                 # the tachometer is drawn at 72% of the dial's height
-    left = int(th * 0.93)
-    bg = Image.new("RGBA", (AW + pad * 2 + left, FACE_H + pad * 2))
-    px = bg.load()
-    for y in range(bg.size[1]):
-        for x in range(bg.size[0]):
-            g = 96 + (x * 7 + y * 3) % 23
-            px[x, y] = (g, g, g + 4, 255)
-    ImageDraw.Draw(bg).polygon([(0, 150), (420, 0), (470, 0), (0, 190)], fill=(235, 225, 120, 255))
-    big = Image.new("RGBA", (AW * SS, FACE_H * SS), (0, 0, 0, 0))
-    d = ImageDraw.Draw(big)
-    cx, cy = C
-    ab = [cx - ARC_R, cy - ARC_R, cx + ARC_R, cy + ARC_R]
-    d.arc(ab, start=-(ARC_FROM + (ARC_TO - ARC_FROM) * 0.72), end=-ARC_FROM, fill=(170, 230, 60, 240), width=int(S * 0.020))
-    a = ang(67)
-    ux, uy = math.cos(a), -math.sin(a)
-    qx, qy = -uy, ux
-    tip, tail, wb, wt = R * 0.88, R * 0.14, R * 0.0234, R * 0.0064
-    d.polygon([(cx + ux * tip + qx * wt, cy + uy * tip + qy * wt), (cx + ux * tip - qx * wt, cy + uy * tip - qy * wt),
-               (cx - ux * tail - qx * wb, cy - uy * tail - qy * wb), (cx - ux * tail + qx * wb, cy - uy * tail + qy * wb)],
-              fill=t["needle"] + (250,))
-    d.ellipse([cx - R * 0.117, cy - R * 0.117, cx + R * 0.117, cy + R * 0.117], fill=(8, 8, 10, 255))
-    moving = with_shadow(big, blur=S * 0.007, offset=S * 0.004).resize((AW, FACE_H), Image.LANCZOS)
-    tile = Image.new("RGBA", (AW, FACE_H), (0, 0, 0, 0))
-    tile.alpha_composite(f)
-    tile.alpha_composite(moving)
-    td = ImageDraw.Draw(tile)
-    gf = lambda s: ImageFont.truetype("C:/Windows/Fonts/bahnschrift.ttf", int(s))
-    rr = FACE_H * 0.47
-    td.text((FACE_H / 2 + 2, FACE_H / 2 + rr * 0.26 + 2), "67", font=gf(FACE_H * 0.070), fill=(0, 0, 0, 140), anchor="mm")
-    td.text((FACE_H / 2, FACE_H / 2 + rr * 0.26), "67", font=gf(FACE_H * 0.070), fill=(255, 255, 255, 255), anchor="mm")
-    td.text((FACE_H / 2, FACE_H / 2 + rr * 0.50), "NE", font=gf(FACE_H * 0.060), fill=(255, 190, 40, 255), anchor="mm")
-    # tachometer at 3,400 rpm in 3rd
-    TACH_MAX = float(t["tach_max"])
-    tt = atlas.crop((0, TACH_Y, TACH, TACH_Y + TACH))
-    tt.alpha_composite(atlas.crop((TACH, TACH_Y, TACH * 2, TACH_Y + TACH)))
-    n = TACH * SS
-    tb = Image.new("RGBA", (n, n), (0, 0, 0, 0))
-    d2 = ImageDraw.Draw(tb)
-    c2, r2 = n / 2, n * 0.47
-    a = math.radians(START - SWEEP * 3.4 / TACH_MAX)
-    ux, uy = math.cos(a), -math.sin(a)
-    qx, qy = -uy, ux
-    tip, tail, wb, wt = r2 * 0.88, r2 * 0.14, r2 * 0.030, r2 * 0.009
-    d2.polygon([(c2 + ux * tip + qx * wt, c2 + uy * tip + qy * wt), (c2 + ux * tip - qx * wt, c2 + uy * tip - qy * wt),
-                (c2 - ux * tail - qx * wb, c2 - uy * tail - qy * wb), (c2 - ux * tail + qx * wb, c2 - uy * tail + qy * wb)],
-               fill=t["needle"] + (250,))
-    d2.ellipse([c2 - r2 * 0.13, c2 - r2 * 0.13, c2 + r2 * 0.13, c2 + r2 * 0.13], fill=(8, 8, 10, 255))
-    tt.alpha_composite(with_shadow(tb, blur=n * 0.007, offset=n * 0.004).resize((TACH, TACH), Image.LANCZOS))
-    ImageDraw.Draw(tt).text((TACH / 2, TACH / 2 + TACH * 0.47 * 0.36), "3", font=gf(TACH * 0.11), fill=(255, 255, 255, 255), anchor="mm")
-    bg.alpha_composite(tt.resize((th, th), Image.LANCZOS), (pad, pad + FACE_H - th))
-    bg.alpha_composite(tile, (pad + left, pad))
-    bg.convert("RGB").save(os.path.join(OUT, name + "-mockup.png"))
+SEG = ["abcdef", "bc", "abged", "abgcd", "fgbc", "afgcd", "afgedc", "abc", "abcdefg", "abcdfg", "eg", "ceg", "abcdefg"]   # 0-9, r, n, all
+
+
+def led_row():
+    """Seven-segment cells in white (the mod tints them): lit segments with a soft glow. The last cell has every segment, for the unlit look."""
+    s = SS
+    row = Image.new("RGBA", (AW * s, LED_H * s), (0, 0, 0, 0))
+    h, w = LED_DIGIT_H * s, LED_DIGIT_H * 0.56 * s
+    th, sl = h * 0.13, 0.10
+    for i, segs in enumerate(SEG):
+        cell = Image.new("RGBA", (LED_W * s, LED_H * s), (0, 0, 0, 0))
+        d = ImageDraw.Draw(cell)
+        x0, y0, m, g = (LED_W * s - w) / 2, (LED_H * s - h) / 2, h / 2, th * 0.12
+        hbar = lambda y: [(th * 0.5 + g, y), (th + g, y - th / 2), (w - th - g, y - th / 2), (w - th * 0.5 - g, y), (w - th - g, y + th / 2), (th + g, y + th / 2)]
+        vbar = lambda x, a, b: [(x, a + g), (x + th / 2, a + th / 2 + g), (x + th / 2, b - th / 2 - g), (x, b - g), (x - th / 2, b - th / 2 - g), (x - th / 2, a + th / 2 + g)]
+        shapes = {"a": hbar(th / 2), "g": hbar(m), "d": hbar(h - th / 2), "f": vbar(th / 2, th / 2, m), "b": vbar(w - th / 2, th / 2, m),
+                  "e": vbar(th / 2, m, h - th / 2), "c": vbar(w - th / 2, m, h - th / 2)}
+        for name in segs:
+            d.polygon([(x0 + x + (m - y) * sl, y0 + y) for x, y in shapes[name]], fill=(255, 255, 255, 255))
+        if i < 12:                                   # glow round lit digits only
+            glow = Image.new("RGBA", cell.size, (255, 255, 255, 0))
+            glow.putalpha(cell.getchannel("A").filter(ImageFilter.GaussianBlur(h * 0.07)).point(lambda v: int(v * 0.6)))
+            glow.alpha_composite(cell)
+            cell = glow
+        row.alpha_composite(cell, (i * LED_W * s, 0))
+    return row.resize((AW, LED_H), Image.LANCZOS)
+
+
+def led_window(digits):
+    s = SS
+    w, h = (LED_W + (digits - 1) * LED_ADV + 2 * LED_PAD) * s, LED_H * s
+    img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    inset = 6 * s
+    d.rounded_rectangle([inset, inset, w - 1 - inset, h - 1 - inset], radius=14 * s, fill=(78, 80, 84, 255))
+    d.rounded_rectangle([inset + 3 * s, inset + 3 * s, w - 1 - inset - 3 * s, h - 1 - inset - 3 * s], radius=11 * s, fill=(5, 5, 6, 255))
+    return img.resize((w // s, h // s), Image.LANCZOS)
 
 
 if __name__ == "__main__":
     os.makedirs(OUT, exist_ok=True)
+    row1, row2, leds, win1, win3 = glyphs(), glyphs("R"), led_row(), led_window(1), led_window(3)
     for name, t in THEMES.items():
+        if len(sys.argv) > 2 and name not in sys.argv[2:]:
+            continue
         atlas = Image.new("RGBA", (AW, AH), (0, 0, 0, 0))
-        plate, marks = face(t)
+        plate, marks = speedo_face(t)
         atlas.alpha_composite(plate, (0, 0))
         atlas.alpha_composite(marks, (0, MARKS_Y))
-        atlas.alpha_composite(glyphs(), (0, GLYPH_Y))
-        atlas.alpha_composite(glyphs("R"), (0, GLYPH_Y2))
+        atlas.alpha_composite(row1, (0, GLYPH_Y))
+        atlas.alpha_composite(row2, (0, GLYPH_Y2))
         tplate, tmarks = tach_face(t)
         atlas.alpha_composite(tplate, (0, TACH_Y))
         atlas.alpha_composite(tmarks, (TACH, TACH_Y))
-        mockup(t, atlas, name)
+        atlas.alpha_composite(leds, (0, LED_Y))
+        atlas.alpha_composite(win1, (0, LED_WIN_Y))
+        atlas.alpha_composite(win3, (LED_WIN3_X, LED_WIN_Y))
         r, g, b, a = atlas.split()
         pm = Image.merge("RGBA", (ImageChops.multiply(r, a), ImageChops.multiply(g, a), ImageChops.multiply(b, a), a))
         with open(os.path.join(OUT, name + ".bin"), "wb") as fh:
             fh.write(pm.tobytes())
         with open(os.path.join(OUT, name + ".ini"), "w") as fh:
-            fh.write("[hud]\nneedle=%02X%02X%02X\ntach_max=%g\ntach_red=%g\n" % (t["needle"] + (t["tach_max"], t["tach_red"])))
+            fh.write("[hud]\nneedle=%02X%02X%02X\ntach_max=%g\ntach_red=%g\nspeed_max=%g\nled=%d\n" % (t["needle"] + (t["tach_max"], t["tach_red"], t["speed_max"], t["led"])))
+            if t.get("tach_face"):
+                fh.write("; a coloured face only reads when it is solid: this look ignores hud.ini's background\nbackground=100\n")
+        print(name)
     print("done")

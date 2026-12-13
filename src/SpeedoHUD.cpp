@@ -29,13 +29,15 @@
 
 // ---- layout (matches the overlay version) -------------------------------------------------------
 static const int   kAtlasW = 1024, kAtlasH = 3072;
+// seven-segment LED readouts (tools\make_hud_atlas.py): cells 0-9, r, n, all segments; then the windows for one and three digits
+static const int   kLedY = 2560, kLedW = 76, kLedH = 128, kLedAdv = 58, kLedPad = 8, kLedWinY = 2704, kLedWin3X = 100;
+static const int   kMaxLooks = 8;
 static const int   kTachY = 2048, kTach = 512;   // tachometer: plate at (0, kTachY), markings at (kTach, kTachY)
 static const float kTachScale = 0.72f;           // its height, as a share of the dial's
 static const int   kMarksY = 1024;               // markings layer (the plate is at y = 0)
 static const int   kFaceH = 839;                 // face occupies 1024 x 839 at the top of the atlas
 static const int   kGlyphY = 864, kGlyphY2 = 1888, kGlyphW = 72, kGlyphH = 96, kGlyphFont = 74;
 static const float kDialH = 0.28f, kMarginX = 0.010f, kMarginY = 0.05f;
-static const float kMaxMph = 160.f;
 
 // ---- log ------------------------------------------------------------------------------------------
 static char g_dir[MAX_PATH];                     // the mods/speedo folder, with a trailing slash
@@ -213,7 +215,6 @@ static HANDLE                g_fenceEvent = nullptr;
 static ID3D12DescriptorHeap* g_rtvHeap = nullptr;
 static ID3D12DescriptorHeap* g_srvHeap = nullptr;
 static UINT                  g_rtvStep = 0;
-static ID3D12Resource*       g_atlas = nullptr;
 static ID3D12RootSignature*  g_rootSig = nullptr;
 static ID3D12PipelineState*  g_pso = nullptr;
 static DXGI_FORMAT           g_psoFormat = DXGI_FORMAT_UNKNOWN;
@@ -230,11 +231,19 @@ static float                 g_background = 1.f;
 // in game with the number pad; the result is kept in hud.ini.
 struct Layout { float dx, dy, scale; bool show; };      // dx, dy: shift in screen widths / heights
 static Layout                g_lay[2] = {{0, 0, 1, true}, {0, 0, 1, true}};
-static float                 g_tachMax = 8.f, g_tachRed = 6.5f;   // the theme's tachometer scale (x1000 rpm), from hud.ini
+// A look is one set of artwork with what goes with it. Look 0 is hud.bin (its settings are in hud.ini); the others are
+// themes\<name>.bin with <name>.ini, loaded for the vehicle classes (the scanner's Type) that use them.
+struct Look { bool ok; char name[24]; float needle[3], tachMax, tachRed, speedMax, background; bool led; };   // background: 0..1, or -1 = hud.ini's
+static Look                  g_looks[kMaxLooks];
+static int                   g_lookCount = 1;
+static int                   g_classLook[64];      // per vehicle class: which look, 0 = hud.bin
+static int                   g_ledMode = 0;        // hud.ini led: 0 auto (the theme decides), 1 on, 2 off
+static float                 g_led[3] = {1.f, 0.157f, 0.118f};
+static UINT                  g_srvStep = 0;
+static ID3D12Resource*       g_atlasN[kMaxLooks];
 static bool                  g_edit = false;
 static int                   g_sel = 0;
 static const char*           kLayName[2] = {"speedo", "tach"};
-static float                 g_needle[3] = {0.941f, 0.882f, 0.157f};
 
 static const char kShader[] = R"(
 cbuffer C : register(b0) { float4 c0; float4 c1; float4 c2; };   // c0: vpW vpH hdrMode nits   c1: needleAngle arcFrac tachAngle unitsPerPixel   c2: needle rgb, tach unitsPerPixel
@@ -321,8 +330,9 @@ static bool Init(ID3D12CommandQueue* queue) {
     hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV; hd.NumDescriptors = kSlots;
     if (FAILED(g_dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&g_rtvHeap)))) return false;
     g_rtvStep = g_dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
-    hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV; hd.NumDescriptors = 1; hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
+    hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV; hd.NumDescriptors = kMaxLooks; hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     if (FAILED(g_dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&g_srvHeap)))) return false;
+    g_srvStep = g_dev->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
 
     D3D12_HEAP_PROPERTIES upload = {}; upload.Type = D3D12_HEAP_TYPE_UPLOAD;
     D3D12_HEAP_PROPERTIES def = {};    def.Type = D3D12_HEAP_TYPE_DEFAULT;
@@ -340,21 +350,20 @@ static bool Init(ID3D12CommandQueue* queue) {
         if (FAILED(s.vb->Map(0, &none, (void**)&s.verts))) return false;
     }
 
-    // atlas: raw premultiplied RGBA made by tools\make_hud_atlas.py
-    char path[MAX_PATH];
-    snprintf(path, sizeof path, "%shud.bin", g_dir);
+    // artwork: raw premultiplied RGBA made by tools\make_hud_atlas.py, one texture per look
+    auto loadLook = [&](int idx, const char* path) -> bool {
     FILE* f = nullptr;
-    if (fopen_s(&f, path, "rb") != 0 || !f) { Log("hud.bin not found in %s", g_dir); return false; }
+    if (fopen_s(&f, path, "rb") != 0 || !f) { Log("%s not found", path); return false; }
     const size_t bytes = (size_t)kAtlasW * kAtlasH * 4;
-    uint8_t* pixels = (uint8_t*)malloc(bytes);
-    size_t got = pixels ? fread(pixels, 1, bytes, f) : 0;
+    uint8_t* pixels = (uint8_t*)malloc(bytes + 1);
+    size_t got = pixels ? fread(pixels, 1, bytes + 1, f) : 0;
     fclose(f);
-    if (got != bytes) { Log("hud.bin has the wrong size"); free(pixels); return false; }
+    if (got != bytes) { Log("%s has the wrong size (artwork from another version of the mod?)", path); free(pixels); return false; }
 
     D3D12_RESOURCE_DESC td = {};
     td.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D; td.Width = kAtlasW; td.Height = kAtlasH; td.DepthOrArraySize = 1;
     td.MipLevels = 1; td.Format = DXGI_FORMAT_R8G8B8A8_UNORM; td.SampleDesc.Count = 1;
-    if (FAILED(g_dev->CreateCommittedResource(&def, D3D12_HEAP_FLAG_NONE, &td, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&g_atlas)))) { free(pixels); return false; }
+    if (FAILED(g_dev->CreateCommittedResource(&def, D3D12_HEAP_FLAG_NONE, &td, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&g_atlasN[idx])))) { free(pixels); return false; }
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT fp; UINT64 total = 0;
     g_dev->GetCopyableFootprints(&td, 0, 1, 0, &fp, nullptr, nullptr, &total);
     ID3D12Resource* up = nullptr;
@@ -370,11 +379,11 @@ static bool Init(ID3D12CommandQueue* queue) {
     s.alloc->Reset();
     s.list->Reset(s.alloc, nullptr);
     D3D12_TEXTURE_COPY_LOCATION to = {}, from = {};
-    to.pResource = g_atlas; to.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+    to.pResource = g_atlasN[idx]; to.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
     from.pResource = up; from.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT; from.PlacedFootprint = fp;
     s.list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
     D3D12_RESOURCE_BARRIER b = {};
-    b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; b.Transition.pResource = g_atlas;
+    b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION; b.Transition.pResource = g_atlasN[idx];
     b.Transition.Subresource = 0; b.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
     b.Transition.StateAfter = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
     s.list->ResourceBarrier(1, &b);
@@ -385,8 +394,15 @@ static bool Init(ID3D12CommandQueue* queue) {
     s.fenceValue = g_fenceValue;
     bool done = WaitFence(g_fenceValue, 5000);
     up->Release();
-    if (!done) { Log("atlas upload did not finish"); return false; }
-    g_dev->CreateShaderResourceView(g_atlas, nullptr, g_srvHeap->GetCPUDescriptorHandleForHeapStart());
+    if (!done) { Log("artwork upload did not finish"); return false; }
+    D3D12_CPU_DESCRIPTOR_HANDLE h = g_srvHeap->GetCPUDescriptorHandleForHeapStart();
+    h.ptr += (SIZE_T)g_srvStep * idx;
+    g_dev->CreateShaderResourceView(g_atlasN[idx], nullptr, h);
+    return true;
+    };
+    char path[MAX_PATH];
+    snprintf(path, sizeof path, "%shud.bin", g_dir);
+    if (!loadLook(0, path)) return false;
 
     ID3DBlob* err = nullptr;
     if (FAILED(D3DCompile(kShader, sizeof kShader - 1, "speedo", nullptr, nullptr, "vs", "vs_5_0", 0, 0, &g_vs, &err)) ||
@@ -431,19 +447,62 @@ static bool Init(ID3D12CommandQueue* queue) {
         if (g_lay[i].scale < 0.3f || g_lay[i].scale > 3.f) g_lay[i].scale = 1;
         g_lay[i].show = GetPrivateProfileIntA("hud", kLayName[i], 1, ini) != 0;
     }
-    char num[16];
-    GetPrivateProfileStringA("hud", "tach_max", "8", num, sizeof num, ini);   g_tachMax = (float)atof(num);
-    GetPrivateProfileStringA("hud", "tach_red", "6.5", num, sizeof num, ini); g_tachRed = (float)atof(num);
-    if (!(g_tachMax >= 3 && g_tachMax <= 20)) g_tachMax = 8;
-    if (!(g_tachRed > 1 && g_tachRed < g_tachMax)) g_tachRed = g_tachMax * 0.8f;
+    // what goes with a set of artwork: read from hud.ini for hud.bin, from themes\<name>.ini for a theme
+    auto readLook = [&](Look& L, const char* file, bool theme) {
+        char v[24];
+        GetPrivateProfileStringA("hud", "needle", "F0E128", v, sizeof v, file);
+        unsigned rgb = strtoul(v, nullptr, 16);
+        L.needle[0] = ((rgb >> 16) & 0xFF) / 255.f; L.needle[1] = ((rgb >> 8) & 0xFF) / 255.f; L.needle[2] = (rgb & 0xFF) / 255.f;
+        GetPrivateProfileStringA("hud", "tach_max", "8", v, sizeof v, file);    L.tachMax = (float)atof(v);
+        GetPrivateProfileStringA("hud", "tach_red", "6.5", v, sizeof v, file);  L.tachRed = (float)atof(v);
+        GetPrivateProfileStringA("hud", "speed_max", "160", v, sizeof v, file); L.speedMax = (float)atof(v);
+        if (!(L.tachMax >= 2 && L.tachMax <= 20)) L.tachMax = 8;
+        if (!(L.tachRed > 1 && L.tachRed < L.tachMax)) L.tachRed = L.tachMax * 0.8f;
+        if (!(L.speedMax >= 40 && L.speedMax <= 400)) L.speedMax = 160;
+        L.led = theme && GetPrivateProfileIntA("hud", "led", 0, file) != 0;
+        const int tb = theme ? GetPrivateProfileIntA("hud", "background", -1, file) : -1;   // a theme with a coloured face keeps it solid
+        L.background = tb < 0 ? -1.f : (tb > 100 ? 100 : tb) / 100.f;
+    };
+    readLook(g_looks[0], ini, false);
+    g_looks[0].ok = true; strcpy_s(g_looks[0].name, "hud.bin");
+    char lm[8];
+    GetPrivateProfileStringA("hud", "led", "auto", lm, sizeof lm, ini);
+    g_ledMode = !_stricmp(lm, "on") || !strcmp(lm, "1") ? 1 : !_stricmp(lm, "off") || !strcmp(lm, "0") ? 2 : 0;
+    char lc[16];
+    GetPrivateProfileStringA("hud", "led_color", "FF281E", lc, sizeof lc, ini);
+    unsigned lrgb = strtoul(lc, nullptr, 16);
+    g_led[0] = ((lrgb >> 16) & 0xFF) / 255.f; g_led[1] = ((lrgb >> 8) & 0xFF) / 255.f; g_led[2] = (lrgb & 0xFF) / 255.f;
+    // a theme per vehicle class: built-in choices, each can be changed with class_<number>=<theme> (class_<number>=none: hud.bin).
+    // class_themes=0 turns it off: hud.bin for every vehicle.
+    memset(g_classLook, 0, sizeof g_classLook);
+    if (GetPrivateProfileIntA("hud", "class_themes", 1, ini) != 0) {
+        static const struct { int cls; const char* theme; } kDefault[] = {{3, "sedan"}, {4, "suv"}, {5, "muscle"}, {6, "sport"}, {20, "truck"}, {29, "pickup"}};
+        for (int c = 0; c < 64; c++) {
+            char key[16], name[24] = "";
+            for (const auto& d : kDefault) if (d.cls == c) strcpy_s(name, d.theme);
+            snprintf(key, sizeof key, "class_%d", c);
+            GetPrivateProfileStringA("hud", key, name, name, sizeof name, ini);
+            if (!name[0] || !_stricmp(name, "none") || strpbrk(name, "\\/:.")) continue;
+            int idx = -1;
+            for (int k = 1; k < g_lookCount; k++) if (!_stricmp(g_looks[k].name, name)) idx = k;
+            if (idx < 0 && g_lookCount < kMaxLooks) {
+                idx = g_lookCount++;
+                Look& L = g_looks[idx];
+                strcpy_s(L.name, name);
+                char file[MAX_PATH];
+                snprintf(file, sizeof file, "%sthemes\\%s.bin", g_dir, name);
+                L.ok = loadLook(idx, file);
+                snprintf(file, sizeof file, "%sthemes\\%s.ini", g_dir, name);
+                if (L.ok) readLook(L, file, true);
+            }
+            if (idx >= 0 && g_looks[idx].ok) g_classLook[c] = idx;
+        }
+    }
+    Log("%d theme(s) loaded for vehicle classes", g_lookCount - 1);
     char e[4];
     if (GetEnvironmentVariableA("LARP_SPEEDO_EDIT", e, sizeof e)) { g_edit = true; g_sel = 1; }   // test bench only
     int bgop = GetPrivateProfileIntA("hud", "background", 100, ini);
     g_background = (bgop < 0 ? 0 : bgop > 100 ? 100 : bgop) / 100.f;
-    char hex[16];
-    GetPrivateProfileStringA("hud", "needle", "F0E128", hex, sizeof hex, ini);
-    unsigned rgb = strtoul(hex, nullptr, 16);
-    g_needle[0] = ((rgb >> 16) & 0xFF) / 255.f; g_needle[1] = ((rgb >> 8) & 0xFF) / 255.f; g_needle[2] = (rgb & 0xFF) / 255.f;
     Log("ready (HUD white %.0f nits in HDR)", g_nits);
     return g_state != nullptr;
 }
@@ -525,6 +584,26 @@ static int Text(Vtx* v, int n, const char* s, float cx, float cy, float fontH, f
                      ((gcol + 1) * kGlyphW - 0.5f) / kAtlasW, (grow + kGlyphH - 0.5f) / kAtlasH, r, g, b, a, 0);
         }
         x += adv;
+    }
+    return n;
+}
+
+// A seven-segment LED readout: its window, every segment faintly (unlit), then the lit digits. h is the window's height on screen.
+static int Led(Vtx* v, int n, const char* text, int digits, float cx, float cy, float h, float a) {
+    const float sc = h / kLedH, winW = (float)(kLedW + (digits - 1) * kLedAdv + 2 * kLedPad);
+    const float x0 = cx - winW * sc / 2, y0 = cy - h / 2, wu = digits == 1 ? 0.f : (float)kLedWin3X;
+    n = Quad(v, n, x0, y0, x0 + winW * sc, y0 + h, wu / kAtlasW, (float)kLedWinY / kAtlasH, (wu + winW) / kAtlasW, (float)(kLedWinY + kLedH) / kAtlasH, 1, 1, 1, a, 0);
+    const int len = (int)strlen(text);
+    for (int i = 0; i < digits; i++) {
+        const char ch = i >= digits - len ? text[i - (digits - len)] : ' ';
+        const int cell = ch >= '0' && ch <= '9' ? ch - '0' : ch == 'R' ? 10 : ch == 'N' ? 11 : -1;
+        const float dx = x0 + (kLedPad + i * kLedAdv) * sc;
+        for (int pass = 0; pass < 2; pass++) {
+            const int c = pass ? cell : 12;
+            if (c < 0) continue;
+            n = Quad(v, n, dx, y0, dx + kLedW * sc, y0 + h, (c * kLedW + 0.5f) / kAtlasW, (kLedY + 0.5f) / kAtlasH,
+                     ((c + 1) * kLedW - 0.5f) / kAtlasW, (kLedY + kLedH - 0.5f) / kAtlasH, g_led[0], g_led[1], g_led[2], a * (pass ? 1.f : 0.10f), 0);
+        }
     }
     return n;
 }
@@ -617,7 +696,6 @@ static void Draw(IDXGISwapChain* sc) {
     pos += vel * dt;
     if (pos < 0) { pos = 0; vel = 0; }
     if (want) cond += (st->condition - cond) * (dt * 6.f > 1.f ? 1.f : dt * 6.f);
-    float shown = pos > kMaxMph ? kMaxMph : pos;
 
     // ---- tachometer ----
     // rpm as a share of the dial (0..1 = 0..8000). The game's own value is used when the script has
@@ -625,7 +703,15 @@ static void Draw(IDXGISwapChain* sc) {
     static float rpmPos = 0.1f, rpmVel = 0;
     static int gear = 1;
     // idle sits at 800 rpm on the theme's scale; the rev limit a third of the way into its red zone
-    const float kIdle = 0.8f / g_tachMax, kShift = (g_tachRed + (g_tachMax - g_tachRed) * 0.33f) / g_tachMax;
+    const int vc = (int)st->vehClass - 1;
+    static int look = 0;                              // kept while the dials fade out after getting out
+    if (want) look = vc >= 0 && vc < 64 ? g_classLook[vc] : 0;
+    const Look& L = g_looks[look];
+    const bool led = g_ledMode == 1 || (g_ledMode == 0 && L.led);
+    const float bgOp = L.background >= 0 ? L.background : g_background;
+    const float shown = pos > L.speedMax ? L.speedMax : pos;
+    const float tMax = L.tachMax, tRed = L.tachRed;
+    const float kIdle = (tMax <= 4 ? 0.6f : 0.8f) / tMax, kShift = (tRed + (tMax - tRed) * 0.33f) / tMax;
     float rpmTarget = kIdle;
     bool gearKnown = false;
     int shownGear = 0;
@@ -681,8 +767,8 @@ static void Draw(IDXGISwapChain* sc) {
     int n = 0;
     Vtx* v = s.verts;
     if (shownAlpha > 0) {
-    if (g_background > 0.004f)
-        n = Quad(v, n, x0, y0, x0 + cw, y0 + ch, 0, 0, 1, (float)kFaceH / kAtlasH, 1, 1, 1, shownAlpha * g_background, 0);
+    if (bgOp > 0.004f)
+        n = Quad(v, n, x0, y0, x0 + cw, y0 + ch, 0, 0, 1, (float)kFaceH / kAtlasH, 1, 1, 1, shownAlpha * bgOp, 0);
     n = Quad(v, n, x0, y0, x0 + cw, y0 + ch, 0, (float)kMarksY / kAtlasH, 1, (float)(kMarksY + kFaceH) / kAtlasH, 1, 1, 1, shownAlpha, 0);
     n = Quad(v, n, x0, y0, x0 + cw, y0 + ch, (x0 - cx) / R, (y0 - cy) / R, (x0 + cw - cx) / R, (y0 + ch - cy) / R, 1, 1, 1, shownAlpha, 1);
     }
@@ -690,24 +776,30 @@ static void Draw(IDXGISwapChain* sc) {
     const float tcx = bx0 - th0 * 0.93f + th0 * 0.5f + g_lay[1].dx * W, tx0 = tcx - th * 0.5f, ty0 = bottom - th + g_lay[1].dy * H, tcy = ty0 + th * 0.5f;
     if (tachAlpha > 0) {
         const float tv0 = (float)kTachY / kAtlasH, tv1 = (float)(kTachY + kTach) / kAtlasH;
-        if (g_background > 0.004f)
-            n = Quad(v, n, tx0, ty0, tx0 + th, ty0 + th, 0, tv0, 0.5f, tv1, 1, 1, 1, tachAlpha * g_background, 0);
+        if (bgOp > 0.004f)
+            n = Quad(v, n, tx0, ty0, tx0 + th, ty0 + th, 0, tv0, 0.5f, tv1, 1, 1, 1, tachAlpha * bgOp, 0);
         n = Quad(v, n, tx0, ty0, tx0 + th, ty0 + th, 0.5f, tv0, 1, tv1, 1, 1, 1, tachAlpha, 0);
         n = Quad(v, n, tx0, ty0, tx0 + th, ty0 + th, (tx0 - tcx) / Rt, (ty0 - tcy) / Rt, (tx0 + th - tcx) / Rt, (ty0 + th - tcy) / Rt, 1, 1, 1, tachAlpha, 2);
         if (gearKnown) {
             // the game holds reverse while the car stands on the brake: that reads as N, and as R once it moves
             char g[2] = {shownGear == -1 ? (st->mph < 1.5f ? 'N' : 'R') : (char)('0' + shownGear), 0};
             const float gh = 0.11f * th, goff = 0.0015f * H;
+            if (led) n = Led(v, n, g, 1, tcx, tcy + 0.40f * Rt, 0.34f * Rt, tachAlpha);
+            else {
             n = Text(v, n, g, tcx + goff, tcy + 0.36f * Rt + goff, gh, 0, 0, 0, 0.56f * tachAlpha);
             n = Text(v, n, g, tcx, tcy + 0.36f * Rt, gh, 1, 1, 1, tachAlpha);
+            }
         }
     }
     if (shownAlpha > 0) {
     char num[8];
     snprintf(num, sizeof num, "%d", (int)lroundf(pos));
     const float numH = 0.070f * ch, off = 0.0015f * H;
+    if (led) n = Led(v, n, num, 3, cx, cy + 0.27f * R, 0.24f * R, shownAlpha);
+    else {
     n = Text(v, n, num, cx + off, cy + 0.26f * R + off, numH, 0, 0, 0, 0.56f * shownAlpha);
     n = Text(v, n, num, cx, cy + 0.26f * R, numH, 1, 1, 1, shownAlpha);
+    }
     char head[8];
     memcpy(head, st->heading, sizeof head);
     head[7] = 0;
@@ -724,10 +816,10 @@ static void Draw(IDXGISwapChain* sc) {
 
     const bool hdr = c.colorSpace == (UINT)DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
     const bool srgbTarget = bd.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || bd.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
-    const float angle = (225.f - 270.f * shown / kMaxMph) * 0.01745329f;
+    const float angle = (225.f - 270.f * shown / L.speedMax) * 0.01745329f;
     float consts[12] = {W, H, hdr ? 1.f : srgbTarget ? 2.f : 0.f, g_nits,
                         angle, cond < 0 ? 0 : cond > 1 ? 1 : cond, (225.f - 270.f * rpmPos) * 0.01745329f, 1.f / R,
-                        g_needle[0], g_needle[1], g_needle[2], 1.f / Rt};
+                        L.needle[0], L.needle[1], L.needle[2], 1.f / Rt};
 
     s.alloc->Reset();
     s.list->Reset(s.alloc, g_pso);
@@ -746,7 +838,9 @@ static void Draw(IDXGISwapChain* sc) {
     s.list->RSSetScissorRects(1, &sr);
     s.list->SetGraphicsRootSignature(g_rootSig);
     s.list->SetDescriptorHeaps(1, &g_srvHeap);
-    s.list->SetGraphicsRootDescriptorTable(0, g_srvHeap->GetGPUDescriptorHandleForHeapStart());
+    D3D12_GPU_DESCRIPTOR_HANDLE tex = g_srvHeap->GetGPUDescriptorHandleForHeapStart();
+    tex.ptr += (UINT64)g_srvStep * look;
+    s.list->SetGraphicsRootDescriptorTable(0, tex);
     s.list->SetGraphicsRoot32BitConstants(1, 12, consts, 0);
     D3D12_VERTEX_BUFFER_VIEW vbv = {s.vb->GetGPUVirtualAddress(), (UINT)(sizeof(Vtx) * n), sizeof(Vtx)};
     s.list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);

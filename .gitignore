@@ -12,3 +12,9 @@ render.*
 sdk/
 __pycache__/
 installed-backup-*/
+
+# concept sketches
+/*.png
+hud/*.png
+tools/tach_concepts.py
+installed-backup-*/

@@ -14,7 +14,8 @@ struct SpeedoState {
     float    condition;      // 0..1 vehicle health
     float    rpm;            // 0..1 rev ratio, or -1 when not known
     char     heading[8];     // "N", "NE", ...
-    int32_t  gear;           // current gear (1..), or 0 when not known
+    int32_t  gear;           // current gear (1..), -1 for reverse, or 0 when not known
+    uint32_t vehClass;       // the game's vehicle class + 1 (the scanner's Type), or 0 when not known
 };
 static const uint32_t kSpeedoMagic = 0x53504430;   // 'SPD0'
 
