@@ -1,0 +1,383 @@
+// Speedometer.asi - a see-through speedometer cluster for GTA VI under larp, built on the ViceHook SDK.
+// Shown automatically while you drive, in mph. No hotkeys (F6/F7 are game keys).
+//
+// Everything on it is real game data: speed, the car's condition (its health) and its heading. The game exposes no rpm or gear, so there is no rev counter.
+//
+// Images live in mods\speedo\ (made by tools\make_dial.py): face.png, one cropped needle picture per
+// 0.25 mph and one condition-arc picture per 2 %, placed with parts.txt. ViceHook can't rotate images.
+// The needle runs on a time-based spring, so it glides however often the game lets the script run.
+#include <windows.h>
+#include <cstdio>
+#include <cmath>
+#include <cstring>
+#include <string>
+#include "natives.h"
+#include "SpeedoShared.h"
+
+// ---- the engine: rpm and gear, read from the game's memory (read only) ----------------------------
+// The game keeps six "engine" objects for the cars around the player (found 2026-12-13 on build
+// 1794606036 by comparing memory against the engine sound's rev value): 0x580 bytes each, the first 8
+// bytes a vtable at image+0x662bb90, with the car's speed in m/s at +0x5C, revs 0 (idle) .. 1 (limit)
+// at +0x23C and the gear at +0x378. The player's is the one whose speed matches GET_ENTITY_SPEED.
+// On any other game build, or when nothing matches, rpm stays "not known" and the dial simulates it.
+namespace engine {
+static const uint32_t  kBuild = 1794606036;
+static const uintptr_t kVtRva = 0x662bb90, kLimit = 0x10000000000ull;
+static const int       kSpeed = 0x5C, kRpm = 0x23C, kGear = 0x378, kMax = 16;
+static volatile LONG   g_state = 0;            // 0 not looked yet, 1 looking, 2 found, 3 not found
+static uintptr_t       g_vt = 0, g_slots[kMax];
+static volatile LONG   g_count = 0;
+static float           g_err[kMax];
+static int             g_chosen = -1;
+static DWORD           g_lastSearch = 0;
+
+static bool Read(uintptr_t a, void* out, size_t n) {
+    __try { memcpy(out, (const void*)a, n); return true; } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+static void ScanRange(uintptr_t from, uintptr_t to) {
+    __try {
+        for (uintptr_t a = (from + 7) & ~(uintptr_t)7; a + 8 <= to; a += 8)
+            if (*(const uintptr_t*)a == g_vt && g_count < kMax) g_slots[InterlockedIncrement(&g_count) - 1] = a;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+static void ScanAll(uintptr_t from, uintptr_t to) {
+    MEMORY_BASIC_INFORMATION m;
+    for (uintptr_t a = from; a < to && VirtualQuery((const void*)a, &m, sizeof m); a = (uintptr_t)m.BaseAddress + m.RegionSize) {
+        DWORD p = m.Protect & 0xFF;
+        if (m.State == MEM_COMMIT && (p == PAGE_READWRITE || p == PAGE_EXECUTE_READWRITE || p == PAGE_WRITECOPY || p == PAGE_EXECUTE_WRITECOPY) && !(m.Protect & PAGE_GUARD)) {
+            uintptr_t lo = (uintptr_t)m.BaseAddress, hi = lo + m.RegionSize;
+            ScanRange(lo < from ? from : lo, hi > to ? to : hi);
+        }
+    }
+}
+static DWORD WINAPI Search(LPVOID) {
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+    DWORD t0 = GetTickCount();
+    g_count = 0;
+    ScanAll(0x27F000000ull, 0x280000000ull);              // where it has been on every start so far
+    if (g_count == 0) ScanAll(0x10000, kLimit);           // otherwise everywhere (a few seconds, once)
+    char line[160];
+    if (g_count > 0) snprintf(line, sizeof line, "Speedometer: %ld engine objects found (first at %p) in %lu ms: the tachometer shows the game's own revs", g_count, (void*)g_slots[0], GetTickCount() - t0);
+    else snprintf(line, sizeof line, "Speedometer: no engine objects found (%lu ms): the tachometer stays simulated", GetTickCount() - t0);
+    logLine(line);
+    for (float& e : g_err) e = 5.f;
+    InterlockedExchange(&g_state, g_count > 0 ? 2 : 3);
+    return 0;
+}
+static void StartSearch() {
+    if (InterlockedCompareExchange(&g_state, 1, 0) != 0) return;
+    g_lastSearch = GetTickCount();
+    HANDLE t = CreateThread(nullptr, 0, Search, nullptr, 0, nullptr);
+    if (t) CloseHandle(t); else InterlockedExchange(&g_state, 3);
+}
+
+// Call every tick. Gives revs 0..1 (or -1) and the gear (or 0) of the car the player drives.
+static void Update(bool inCar, uint64_t car, float speedMs, float* rpm, int* gear) {
+    *rpm = -1.f; *gear = 0;
+    static bool supported = getGameVersion() == kBuild && getGameBase() != nullptr;
+    if (!supported) return;
+    if (!g_vt) g_vt = (uintptr_t)getGameBase() + kVtRva;
+    if (!inCar) return;
+    static uint64_t lastCar = 0;
+    if (car != lastCar) { lastCar = car; g_chosen = -1; for (float& e : g_err) e = 5.f; }   // a different car: work it out again
+    if (g_state == 0) { StartSearch(); return; }
+    if (g_state == 3 && GetTickCount() - g_lastSearch > 60000) { InterlockedExchange(&g_state, 0); return; }   // try again later
+    if (g_state != 2) return;
+    int best = -1, alive = 0;
+    for (int i = 0; i < g_count; i++) {
+        uintptr_t vt = 0; float v = 0;
+        if (!Read(g_slots[i], &vt, sizeof vt) || vt != g_vt || !Read(g_slots[i] + kSpeed, &v, sizeof v)) { g_err[i] = 99.f; continue; }
+        alive++;
+        if (speedMs > 2.f) g_err[i] += (fabsf(v - speedMs) - g_err[i]) * 0.12f;      // only moving tells the cars apart
+        if (best < 0 || g_err[i] < g_err[best]) best = i;
+    }
+    if (alive == 0) { if (GetTickCount() - g_lastSearch > 30000) InterlockedExchange(&g_state, 0); return; }   // the objects moved: look again
+    // Once picked it stays picked for this car: in a burnout or a slide the object's (wheel) speed and the
+    // car's own speed differ, and that must not drop it. It only moves when another one is clearly the match.
+    if (g_chosen >= 0 && best >= 0 && best != g_chosen && g_err[best] < 0.4f && g_err[g_chosen] > 2.5f) g_chosen = -1;
+    if (g_chosen < 0 && best >= 0 && g_err[best] < 0.6f) {
+        bool clear = true;
+        for (int i = 0; i < g_count; i++) if (i != best && g_err[i] < g_err[best] + 0.5f) clear = false;
+        if (clear) {
+            g_chosen = best;
+            char line[96]; snprintf(line, sizeof line, "Speedometer: engine object %d of %ld is this car's", best, g_count); logLine(line);
+        }
+    }
+    if (g_chosen < 0) return;
+    float r = -1; int g = 0;
+    if (!Read(g_slots[g_chosen] + kRpm, &r, sizeof r) || !Read(g_slots[g_chosen] + kGear, &g, sizeof g)) return;
+    if (!(r >= -0.05f && r <= 1.05f)) return;
+    *rpm = r < 0 ? 0 : r > 1 ? 1 : r;
+    *gear = g >= 1 && g <= 9 ? g : 0;
+}
+}  // namespace engine
+
+static const int   kMaxMph       = 160;
+static const int   kStepsPerMph  = 4;
+static const int   kNeedles      = kMaxMph * kStepsPerMph + 1;
+static const int   kArcs         = 51;
+static const float kDialH        = 0.28f;   // cluster height as a fraction of the window height
+static const float kMarginX      = 0.010f;
+static const float kMarginY      = 0.05f;
+static bool g_diag = true;                  // logs readings for the first 2 minutes
+
+struct Part { int tex = -1; float x = 0, y = 0, w = 0, h = 0; char name[32] = {}; };
+static int   g_face = -1;
+static char  g_speedoDir[MAX_PATH] = {};    // ...\mods\speedo\ (with the trailing slash)
+
+// ---- screenshot support ------------------------------------------------------------------------
+// Every draw call of the current frame is also written down here. When Alt+F1 (NVIDIA's screenshot
+// key) goes down, the last frame's list is saved as speedo\last-shot.txt, and tools\shot-compose
+// draws the same thing into NVIDIA's HDR screenshot, which can't see ViceHook's overlay window.
+static std::string g_frame, g_lastFrame;
+
+static void RecImage(int tex, const char* name, float x, float y, float w, float h) {
+    drawImage(tex, x, y, w, h, 1.f);
+    char l[160];
+    snprintf(l, sizeof l, "image %s %.6f %.6f %.6f %.6f\n", name, x, y, w, h);
+    g_frame += l;
+}
+static void RecRect(float x, float y, float w, float h, uint32_t rgba) {
+    drawRect(x, y, w, h, rgba);
+    char l[128];
+    snprintf(l, sizeof l, "rect %.6f %.6f %.6f %.6f %08X\n", x, y, w, h, rgba);
+    g_frame += l;
+}
+static void RecText(const char* text, float x, float y, float size, uint32_t rgba, int align) {
+    drawText(text, x, y, size, rgba, align);
+    char l[160];
+    snprintf(l, sizeof l, "text %.6f %.6f %.6f %08X %d %s\n", x, y, size, rgba, align, text);
+    g_frame += l;
+}
+
+static unsigned long long UnixMs() {
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    ULARGE_INTEGER u;
+    u.LowPart = ft.dwLowDateTime;
+    u.HighPart = ft.dwHighDateTime;
+    return u.QuadPart / 10000ULL - 11644473600000ULL;
+}
+
+static void SaveShot() {
+    if (!g_speedoDir[0]) return;
+    char tmp[MAX_PATH], dst[MAX_PATH];
+    snprintf(tmp, sizeof tmp, "%slast-shot.tmp", g_speedoDir);
+    snprintf(dst, sizeof dst, "%slast-shot.txt", g_speedoDir);
+    FILE* f = nullptr;
+    if (fopen_s(&f, tmp, "w") != 0 || !f) return;
+    RECT rc{};
+    HWND fg = GetForegroundWindow();
+    DWORD pid = 0;
+    if (fg) GetWindowThreadProcessId(fg, &pid);
+    if (pid == GetCurrentProcessId()) GetClientRect(fg, &rc);
+    fprintf(f, "time %llu\nwindow %ld %ld\n", UnixMs(), rc.right, rc.bottom);
+    fputs(g_lastFrame.c_str(), f);
+    fclose(f);
+    MoveFileExA(tmp, dst, MOVEFILE_REPLACE_EXISTING);
+}
+static Part  g_needle[kNeedles];
+static Part  g_arc[kArcs];
+static float g_canvasW = 1.22f;             // canvas width / height
+static bool  g_loaded = false;
+
+static bool LoadTextures() {
+    g_face = createTexture("speedo\\face.png");
+    if (g_face < 0) return false;
+
+    char dir[MAX_PATH];
+    if (getLogPath(dir, sizeof dir) <= 0) return false;      // ...\mods\ViceHook.log
+    char* slash = strrchr(dir, '\\');
+    if (!slash) return false;
+    strcpy_s(slash + 1, dir + sizeof dir - (slash + 1), "speedo\\");
+    strcpy_s(g_speedoDir, dir);
+    strcat_s(dir, "parts.txt");
+    FILE* f = nullptr;
+    if (fopen_s(&f, dir, "r") != 0 || !f) return false;
+
+    char line[256], name[64];
+    float x, y, w, h;
+    while (fgets(line, sizeof line, f)) {
+        if (sscanf_s(line, "canvas %f", &x) == 1) { g_canvasW = x; continue; }
+        if (sscanf_s(line, "%63s %f %f %f %f", name, (unsigned)sizeof name, &x, &y, &w, &h) != 5) continue;
+        int idx;
+        Part* p = nullptr;
+        if (sscanf_s(name, "needle_%d.png", &idx) == 1 && idx >= 0 && idx < kNeedles) p = &g_needle[idx];
+        else if (sscanf_s(name, "arc_%d.png", &idx) == 1 && idx >= 0 && idx < kArcs) p = &g_arc[idx];
+        if (!p) continue;
+        char path[96];
+        snprintf(path, sizeof path, "speedo\\%s", name);
+        p->tex = createTexture(path);
+        strcpy_s(p->name, name);
+        p->x = x; p->y = y; p->w = w; p->h = h;
+    }
+    fclose(f);
+    return g_needle[0].tex >= 0;
+}
+
+// Width/height of the game window, so the dial stays round on any screen shape.
+static float WindowAspect() {
+    static float aspect = 16.f / 9.f;
+    HWND fg = GetForegroundWindow();
+    DWORD pid = 0;
+    if (fg) GetWindowThreadProcessId(fg, &pid);
+    if (pid == GetCurrentProcessId()) {
+        RECT rc;
+        if (GetClientRect(fg, &rc) && rc.bottom > 0 && rc.right > 0) aspect = (float)rc.right / (float)rc.bottom;
+    }
+    return aspect;
+}
+
+static double Now() {
+    static LARGE_INTEGER freq = [] { LARGE_INTEGER f; QueryPerformanceFrequency(&f); return f; }();
+    LARGE_INTEGER t;
+    QueryPerformanceCounter(&t);
+    return (double)t.QuadPart / (double)freq.QuadPart;
+}
+
+static const char* Compass(float heading) {
+    // headings are radians in this game (ViceHook README); GTA counts them anticlockwise from north
+    float deg = std::fabs(heading) > 6.3f ? heading : heading * 57.29578f;
+    float bearing = std::fmod(360.f - deg, 360.f);
+    if (bearing < 0) bearing += 360.f;
+    static const char* names[] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
+    return names[(int)((bearing + 22.5f) / 45.f) % 8];
+}
+
+static void DrawPart(const Part& p, float x0, float y0, float cw, float ch) {
+    if (p.tex >= 0) RecImage(p.tex, p.name, x0 + p.x * cw, y0 + p.y * ch, p.w * cw, p.h * ch);
+}
+
+static void DrawCluster(float mph, float condition, const char* heading) {
+    const float ch = kDialH;
+    const float cw = ch * g_canvasW / WindowAspect();
+    const float x0 = 1.f - cw - kMarginX;
+    const float y0 = 1.f - ch - kMarginY;
+
+    RecImage(g_face, "face.png", x0, y0, cw, ch);
+
+    int a = (int)std::lround(condition * (kArcs - 1));
+    if (a < 0) a = 0;
+    if (a > kArcs - 1) a = kArcs - 1;
+    DrawPart(g_arc[a], x0, y0, cw, ch);
+
+    int n = (int)std::lround(mph * kStepsPerMph);
+    if (n < 0) n = 0;
+    if (n > kNeedles - 1) n = kNeedles - 1;
+    DrawPart(g_needle[n], x0, y0, cw, ch);
+
+    // dial centre is at (0.5 / canvasW, 0.5) of the canvas, radius 0.47 of its height
+    const float cx = x0 + cw * (0.5f / g_canvasW);
+    const float textH = ch * 0.060f;
+    const float headY = y0 + ch * (0.5f + 0.47f * 0.50f) - textH * 0.62f;
+    RecText(heading, cx, headY, textH, 0xFFBE28FF, 1);
+
+    // digital speed under the hub
+    char num[16];
+    snprintf(num, sizeof num, "%d", (int)std::lround(mph));
+    const float numH = ch * 0.070f;
+    const float numY = y0 + ch * (0.5f + 0.47f * 0.26f) - numH * 0.62f;
+    RecText(num, cx + 0.0015f, numY + 0.0015f, numH, 0x00000090, 1);
+    RecText(num, cx, numY, numH, 0xFFFFFFFF, 1);
+
+}
+
+static void ScriptMain() {
+    logLine("Speedometer: started");
+    double last = Now(), lastTry = -10, lastLog = 0;
+    float pos = 0.f, vel = 0.f;              // needle spring state, in mph
+    float cond = 1.f, maxHealth = 0.f;
+    Vehicle lastVeh{};
+    int logs = 0;
+    for (;;) {
+        double now = Now();
+        float dt = (float)(now - last);
+        last = now;
+        if (dt > 0.1f) dt = 0.1f;
+
+        if (!g_loaded && now - lastTry > 2.0) {
+            lastTry = now;
+            g_loaded = LoadTextures();
+            logLine(g_loaded ? "Speedometer: images loaded" : "Speedometer: images not found in mods\\speedo");
+        }
+
+        Ped me = PLAYER::PLAYER_PED_ID();
+        Vehicle veh = me.valid() ? PED::GET_VEHICLE_PED_IS_USING(me, FALSE) : Vehicle{};
+        bool inCar = veh.valid();
+        float speed = inCar ? ENTITY::GET_ENTITY_SPEED(veh) : 0.f;   // metres per second
+        if (!std::isfinite(speed) || speed < 0) speed = 0;
+        float mph = speed * 2.23694f;
+
+        // critically damped spring: smooth, no overshoot, frame-rate independent
+        const float w = 9.f;
+        float acc = w * w * (mph - pos) - 2.f * w * vel;
+        vel += acc * dt;
+        pos += vel * dt;
+        if (pos < 0) { pos = 0; vel = 0; }
+
+        const char* heading = "";
+        if (inCar) {
+            if (veh != lastVeh) { lastVeh = veh; maxHealth = 0; }
+            float hp = (float)ENTITY::GET_ENTITY_HEALTH(veh);
+            float mx = (float)ENTITY::GET_ENTITY_MAX_HEALTH(veh, FALSE);
+            if (mx > maxHealth) maxHealth = mx;
+            if (hp > maxHealth) maxHealth = hp;
+            float target = maxHealth > 0 ? hp / maxHealth : 1.f;
+            cond += (target - cond) * (dt * 4.f > 1.f ? 1.f : dt * 4.f);
+            heading = Compass(ENTITY::GET_ENTITY_HEADING(veh));
+
+            if (g_diag && logs < 120 && now - lastLog > 1.0) {
+                lastLog = now; logs++;
+                char line[256];
+                snprintf(line, sizeof line,
+                         "Speedometer diag: %.1f mph, health %d/%d, engine %.0f, body %.0f, heading %.3f (%s), dt %.3f",
+                         mph, (int)hp, (int)mx, VEHICLE::GET_VEHICLE_ENGINE_HEALTH(veh),
+                         VEHICLE::GET_VEHICLE_BODY_HEALTH(veh), ENTITY::GET_ENTITY_HEADING(veh), heading, dt);
+                logLine(line);
+            }
+        } else {
+            lastVeh = Vehicle{};
+            pos = 0; vel = 0;
+        }
+
+        // hand the readings to SpeedoHUD.dll (the in-game renderer); when it is drawing, the overlay stays off
+        static SpeedoState* shared = OpenSpeedoState();
+        static float prevMph = 0, rate = 0;
+        bool hudDraws = false;
+        if (shared) {
+            if (dt > 0.001f) rate += ((mph - prevMph) / dt - rate) * 0.35f;
+            prevMph = mph;
+            shared->inCar = inCar ? 1u : 0u;
+            shared->mph = mph;
+            shared->mphRate = inCar ? rate : 0.f;
+            shared->condition = cond;
+            float rpm; int gear;
+            engine::Update(inCar, (uint64_t)veh.a ^ ((uint64_t)veh.b << 32), speed, &rpm, &gear);
+            shared->rpm = rpm;
+            shared->gear = gear;
+            strncpy_s(shared->heading, heading, _TRUNCATE);
+            shared->scriptTick = GetTickCount();
+            shared->magic = kSpeedoMagic;
+            hudDraws = GetTickCount() - shared->rendererTick < 1500;
+        }
+        static int hudWas = -1;
+        if (hudWas != (int)hudDraws) { hudWas = hudDraws; logLine(hudDraws ? "Speedometer: SpeedoHUD.dll draws in game" : "Speedometer: drawing on the ViceHook overlay"); }
+
+        g_frame.clear();
+        if (inCar && g_loaded && !hudDraws) DrawCluster(pos, cond, heading);
+        g_lastFrame.swap(g_frame);
+
+        // Alt+F1 (NVIDIA's screenshot key): keep what is on screen for tools\shot-compose
+        static bool shotDown = false;
+        bool down = (GetAsyncKeyState(VK_F1) & 0x8000) && (GetAsyncKeyState(VK_MENU) & 0x8000);
+        if (down && !shotDown && !hudDraws) SaveShot();
+        shotDown = down;
+        WAIT(0);
+    }
+}
+
+BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
+    if (reason == DLL_PROCESS_ATTACH) scriptRegister(module, ScriptMain);
+    else if (reason == DLL_PROCESS_DETACH) scriptUnregister(module);
+    return TRUE;
+}

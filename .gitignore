@@ -1,0 +1,13 @@
+# build output and the packaged zip
+build/
+dist/
+# generated artwork (made by tools/make_hud_atlas.py and tools/make_dial.py)
+hud/*.bin
+cluster/
+cluster2/
+dial/
+preview_*.png
+render.*
+# ViceHook's SDK is not ours: get it from the ViceHook project (see README)
+sdk/
+__pycache__/
