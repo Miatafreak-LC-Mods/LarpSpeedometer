@@ -399,6 +399,12 @@ static void ScriptMain() {
             float rpm; int gear;
             engine::Update(inCar, (uint64_t)veh.a ^ ((uint64_t)veh.b << 32), speed, &rpm, &gear);
             shared->rpm = rpm;
+            // The game's gear goes to 0 (reverse) under braking a little before the car has stopped. A car cannot change from
+            // forwards to backwards without stopping, so until it has been below 1.5 mph the forward gear stays shown.
+            static int fwdGear = 0;
+            if (!inCar || mph < 1.5f) fwdGear = 0;
+            else if (gear > 0) fwdGear = gear;
+            else if (gear == -1 && fwdGear > 0) gear = fwdGear;
             shared->gear = gear;
             shared->vehClass = inCar ? g_vehClass : 0;
             shared->topMph = g_topMph;
