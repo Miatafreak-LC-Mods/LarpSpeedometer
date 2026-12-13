@@ -14,19 +14,22 @@ A speedometer and tachometer for GTA VI under [LarpCity](https://github.com/larp
 ## Needs
 
 - LarpCity (the larp runner)
-- [ViceHook](https://github.com/0x000NULL/vicehook) 0.9.0 or newer (`ViceHook.dll` in the same `mods` folder)
+- a script hook: [ViceHook](https://github.com/0x000NULL/vicehook) 0.9.0 or newer, or [VISE](https://github.com/letilav0/VISE) 0.5.0 or newer. Never put a second `ViceHook.dll` beside one you already have (VISE brings its own).
 
 ## Install
 
-Put the files in LarpCity's `mods` folder like this:
+Put the files in your LarpCity folder (the one that contains `bin` and `mods`) like this:
 
 ```
-mods\SpeedoHUD.dll
-mods\Speedometer.asi
+mods\SpeedoHUD.dll            draws the dials
+mods\Speedometer.asi          reads the game (ViceHook loads this one)
+bin\plugins\Speedometer.asi   the same file (VISE loads this one)
 mods\speedo\hud.ini
 mods\speedo\hud.bin
 mods\speedo\themes\
 ```
+
+Both copies of `Speedometer.asi` can stay: only one ever runs. The mod also loads on a script hook that offers only part of ViceHook's functions.
 
 ## Arrange the dials in game (number pad, Num Lock on)
 
