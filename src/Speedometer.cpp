@@ -300,7 +300,10 @@ static void ScriptMain() {
         if (!g_loaded && now - lastTry > 2.0) {
             lastTry = now;
             g_loaded = LoadTextures();
-            logLine(g_loaded ? "Speedometer: images loaded" : "Speedometer: images not found in mods\\speedo");
+            // the overlay pictures are only a fallback for when SpeedoHUD.dll is not drawing: say so once, not every try
+            static bool told = false;
+            if (g_loaded) logLine("Speedometer: images loaded");
+            else if (!told) { told = true; logLine("Speedometer: no overlay pictures in mods\\speedo (only needed without SpeedoHUD.dll)"); }
         }
 
         Ped me = PLAYER::PLAYER_PED_ID();
