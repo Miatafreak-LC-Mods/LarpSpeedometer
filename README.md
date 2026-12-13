@@ -1,81 +1,93 @@
 # LarpCity Speedometer
 
-A speedometer and tachometer for GTA VI under [LarpCity](https://github.com/larpcity/larp), drawn inside the game's own picture, so it shows in screenshots and recordings and works in HDR.
+## Overview
 
-![Tuner theme](hud/tuner-mockup.png)
-![Muscle theme](hud/muscle-mockup.png)
+LarpCity Speedometer is a native HUD mod for GTA VI running under [LarpCity](https://github.com/larpcity/larp). It renders an analog speedometer and tachometer directly into the game's D3D12 swap chain back buffer, so the HUD is composited with the frame rather than layered on top as a separate overlay window.
 
-- speed in mph with a digital readout and a compass heading
-- tachometer with the current gear
-- vehicle condition bar beside the speedometer
-- two looks (tuner, muscle), each with its own tachometer scale and red zone
-- every dial can be moved, resized or hidden in game with the number pad
+The mod has two components:
 
-## Needs
+- **`Speedometer.asi`** is a script-hook plugin. It polls vehicle telemetry through script natives and reads engine RPM and gear from the game's engine objects in memory.
+- **`SpeedoHUD.dll`** is the renderer. It hooks DXGI swap chain creation and `Present`, and draws the HUD with its own D3D12 pipeline in both SDR and HDR10 (PQ) output.
 
-- LarpCity (the larp runner)
-- a script hook: [ViceHook](https://github.com/0x000NULL/vicehook) 0.9.0 or newer, or [VISE](https://github.com/letilav0/VISE) 0.5.0 or newer. Never put a second `ViceHook.dll` beside one you already have (VISE brings its own).
+The two exchange state through a shared memory mapping. The mod is read-only with respect to the game: it does not write game memory or change game state.
 
-## Install
+## Features
 
-Put the files in your LarpCity folder (the one that contains `bin` and `mods`) like this:
+- **Speedometer**: analog dial in mph with a digital readout and compass heading.
+- **Tachometer**: engine RPM (normalized idle to limiter) and current gear read from game memory on game build Xbox Series 1.0.2.1. On other builds it falls back to a simulated six-speed model derived from vehicle speed.
+- **Condition indicator**: arc gauge for vehicle health beside the speedometer.
+- **Themes**: `tuner` and `muscle` dial faces, generated as texture atlases.
+- **In-game layout editor**: each cluster can be moved, scaled, reset or hidden with the number pad; the layout persists to `hud.ini`.
+- **Configuration** via `mods\speedo\hud.ini`: dial plate opacity (`background`), HDR paper white (`nits`), needle colour (`needle`).
+- **Script-hook compatibility**: late-bound ViceHook API, so it loads under ViceHook and under VISE's ViceHook compatibility layer.
+- **Fault isolation**: a fault in the render path disables the HUD for the session instead of taking the game down (reason logged to `mods\speedo\hud.log`).
 
-```
-mods\SpeedoHUD.dll            draws the dials
-mods\Speedometer.asi          reads the game (ViceHook loads this one)
-bin\plugins\Speedometer.asi   the same file (VISE loads this one)
-mods\speedo\hud.ini
-mods\speedo\hud.bin
-mods\speedo\themes\
-```
+### Layout editor keys (number pad, Num Lock on)
 
-Both copies of `Speedometer.asi` can stay: only one ever runs. The mod also loads on a script hook that offers only part of ViceHook's functions.
-
-## Arrange the dials in game (number pad, Num Lock on)
-
-| Key | Does |
+| Key | Action |
 |---|---|
-| `*` | arrange mode on / off (the layout is saved when you turn it off) |
-| `/` | switch between the speedometer and the tachometer |
+| `*` | toggle edit mode (layout is saved on exit) |
+| `/` | select speedometer / tachometer |
 | `8 4 6 2` | move |
-| `+ -` | bigger / smaller |
-| `5` | back to the default place and size |
+| `+` `-` | scale |
+| `5` | reset to default |
 | `0` | show / hide |
 
-## Settings (`mods\speedo\hud.ini`)
+## How to Install / Requirements
 
-| Key | Meaning |
+### Requirements
+
+- LarpCity (the larp runner)
+- A script hook: [ViceHook](https://github.com/0x000NULL/vicehook) 0.9.0+ **or** [VISE](https://github.com/letilav0/VISE) 0.5.0+
+- Real RPM and gear require game build Xbox Series 1.0.2.1
+
+### Which download
+
+| Your setup | Download |
 |---|---|
-| `background` | 0-100, how solid the dial plates are |
-| `nits` | brightness of white in HDR |
-| `needle` | needle colour, RRGGBB |
-| `tach_max`, `tach_red` | the tachometer's scale and where its red zone starts (x1000 rpm); these belong to the look in `hud.bin` |
+| No script hook installed (no `ViceHook.dll` in `mods` or `bin`) | [Releases](https://github.com/Miatafreak-LC-Mods/LarpSpeedometer/releases): `LarpSpeedometer-1.0.2-with-ViceHook.zip` |
+| ViceHook already installed (`mods\ViceHook.dll`) | [Releases](https://github.com/Miatafreak-LC-Mods/LarpSpeedometer/releases): `LarpSpeedometer-1.0.2.zip` |
+| VISE already installed (`bin\ViceHook.dll`, `bin\vise_core.dll`) | [Releases](https://github.com/Miatafreak-LC-Mods/LarpSpeedometer/releases): `LarpSpeedometer-1.0.2.zip` |
 
-To change the look, copy `themes\<name>.bin` over `hud.bin` and copy the values from `themes\<name>.ini` into `hud.ini`.
+Do not install the `with-ViceHook` package alongside an existing ViceHook or VISE install. Two `ViceHook.dll` modules in one process conflict.
 
-## Good to know
+### Install
 
-- The tachometer and gear read the game's own values on game version Xbox Series 1.0.2.1. On any other version the tachometer is worked out from speed (a six-gear estimate), automatically.
-- The game only has revs from idle to limit, not real rpm per car. The numbers on the tachometer are part of the look; the needle reaches the red at the game's real rev limit.
-- Revving while standing still does not show: the game only works that out for the engine sound.
-- The mod only reads from the game. It never changes game state.
+1. Close the game.
+2. Extract the zip into the LarpCity root directory (the one containing `bin` and `mods`), merging with the existing folders.
+3. Launch the game. The HUD appears when you enter a vehicle.
 
-## Build
+Installed files:
 
-Needs Visual Studio 2022 (C++), and Python 3 with Pillow and NumPy for the artwork.
+```
+mods\SpeedoHUD.dll            renderer
+mods\Speedometer.asi          telemetry plugin (loaded by ViceHook)
+bin\plugins\Speedometer.asi   same plugin (loaded by VISE)
+mods\speedo\                 hud.ini, hud.bin, themes
+```
 
-1. Get ViceHook's SDK and put it in `sdk\` (`sdk\inc\*.h`, `sdk\lib\ViceHook.lib`).
-2. `python tools\make_hud_atlas.py hud` makes the artwork (`hud\<theme>.bin`).
-3. `build.cmd` builds `Speedometer.asi` (reads the game), `build-hud.cmd` builds `SpeedoHUD.dll` (draws) and the test bench.
+Both plugin copies can remain; a named mutex ensures only one instance runs.
 
-| Path | What |
-|---|---|
-| `src\Speedometer.cpp` | ViceHook script: speed, condition, heading, revs and gear |
-| `src\SpeedoHUD.cpp` | the renderer, hooked into the game's D3D12 swap chain |
-| `src\SpeedoShared.h` | the block of memory the two share |
-| `tools\make_hud_atlas.py` | draws the dial artwork for each theme |
-| `test\hudtest.cpp` | bench that runs the renderer without the game |
+### Troubleshooting
 
-## Licence
+- `mods\speedo\hud.log`: renderer start-up and swap chain hook status.
+- `mods\ViceHook.log` or `vise.log`: lines prefixed `Speedometer:` report plugin start-up.
+- VISE support has passed a load test only and has not yet been verified in game.
+
+## Upcoming Features
+
+- Per-theme tachometer scale and redline (implemented in source, not yet in a release).
+- Automatic theme selection per vehicle, based on the vehicle's class, era and specialist type.
+- Additional dial themes.
+
+## Building from Source
+
+Requires Visual Studio 2022 (C++) and Python 3 with Pillow and NumPy.
+
+1. Place the ViceHook SDK in `sdk\` (`sdk\inc\*.h`, `sdk\lib\ViceHook.lib`).
+2. `python tools\make_hud_atlas.py hud` generates the theme atlases (`hud\<theme>.bin`).
+3. `build.cmd` builds `Speedometer.asi`; `build-hud.cmd` builds `SpeedoHUD.dll` and the offline render test (`test\hudtest.cpp`).
+
+## License
 
 MIT, see [LICENSE](LICENSE).
