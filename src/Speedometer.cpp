@@ -387,6 +387,7 @@ static FARPROC WINAPI OnBindFailure(unsigned notify, PDelayLoadInfo) {
 extern "C" const PfnDliHook __pfnDliFailureHook2 = OnBindFailure;
 
 static bool g_registered = false;
+static HANDLE g_once = nullptr;   // the share zip puts this file where ViceHook looks and where VISE looks: only one copy runs
 
 BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
@@ -401,8 +402,17 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
             if (hook && GetProcAddress(hook, "logLine")) logLine(line);
             return TRUE;
         }
+        g_once = CreateMutexA(nullptr, FALSE, "Local\\LarpSpeedometerScript");
+        if (g_once && GetLastError() == ERROR_ALREADY_EXISTS) {
+            CloseHandle(g_once); g_once = nullptr;
+            if (GetProcAddress(hook, "logLine")) logLine("Speedometer: another copy is already running, this one stays off");
+            return TRUE;
+        }
         scriptRegister(module, ScriptMain);
         g_registered = true;
-    } else if (reason == DLL_PROCESS_DETACH && g_registered) scriptUnregister(module);
+    } else if (reason == DLL_PROCESS_DETACH) {
+        if (g_registered) scriptUnregister(module);
+        if (g_once) CloseHandle(g_once);
+    }
     return TRUE;
 }
