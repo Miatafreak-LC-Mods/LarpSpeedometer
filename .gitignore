@@ -11,3 +11,4 @@ render.*
 # ViceHook's SDK is not ours: get it from the ViceHook project (see README)
 sdk/
 __pycache__/
+installed-backup-*/

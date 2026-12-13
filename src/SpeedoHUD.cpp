@@ -77,14 +77,39 @@ static SRWLOCK g_chainLock = SRWLOCK_INIT;
 static SRWLOCK g_drawLock = SRWLOCK_INIT;
 static volatile bool g_failed = false;
 
+// Every vtable slot is patched once only, and what was there is kept per slot. Another mod (VISE's overlay, for one)
+// may put its own hook on top of ours later: its hook calls ours, so the slot must be left alone then. Patching it
+// again would make "the original" their hook, and the two would call each other until the stack ran out.
+struct VtSlot { void** addr; void* orig; };
+static VtSlot    g_vtSlots[64];
+static int     g_vtSlotCount = 0;
+static SRWLOCK g_vtSlotLock = SRWLOCK_INIT;
+
+static void* OrigOf(void* obj, int index, void* fallback) {
+    void** addr = &(*(void***)obj)[index];
+    void* orig = fallback;
+    AcquireSRWLockShared(&g_vtSlotLock);
+    for (int i = 0; i < g_vtSlotCount; i++) if (g_vtSlots[i].addr == addr) { orig = g_vtSlots[i].orig; break; }
+    ReleaseSRWLockShared(&g_vtSlotLock);
+    return orig;
+}
+
 static void* PatchVtbl(void* obj, int index, void* hook) {
     void** vt = *(void***)obj;
-    if (vt[index] == hook) return nullptr;
+    void* orig = nullptr;
+    AcquireSRWLockExclusive(&g_vtSlotLock);
+    bool ours = vt[index] == hook;
+    for (int i = 0; i < g_vtSlotCount && !ours; i++) ours = g_vtSlots[i].addr == &vt[index];
     DWORD old;
-    if (!VirtualProtect(&vt[index], sizeof(void*), PAGE_READWRITE, &old)) return nullptr;
-    void* orig = vt[index];
-    vt[index] = hook;
-    VirtualProtect(&vt[index], sizeof(void*), old, &old);
+    if (!ours && g_vtSlotCount < 64 && VirtualProtect(&vt[index], sizeof(void*), PAGE_READWRITE, &old)) {
+        orig = vt[index];
+        g_vtSlots[g_vtSlotCount].addr = &vt[index];
+        g_vtSlots[g_vtSlotCount].orig = orig;
+        g_vtSlotCount++;
+        vt[index] = hook;
+        VirtualProtect(&vt[index], sizeof(void*), old, &old);
+    }
+    ReleaseSRWLockExclusive(&g_vtSlotLock);
     return orig;
 }
 
@@ -112,14 +137,14 @@ static void SafeDraw(IDXGISwapChain* sc) {
 
 static HRESULT STDMETHODCALLTYPE HkPresent(IDXGISwapChain* sc, UINT sync, UINT flags) {
     if (!(flags & DXGI_PRESENT_TEST)) SafeDraw(sc);
-    return g_origPresent(sc, sync, flags);
+    return ((PresentFn)OrigOf(sc, 8, (void*)g_origPresent))(sc, sync, flags);
 }
 static HRESULT STDMETHODCALLTYPE HkPresent1(IDXGISwapChain1* sc, UINT sync, UINT flags, const DXGI_PRESENT_PARAMETERS* p) {
     if (!(flags & DXGI_PRESENT_TEST)) SafeDraw(sc);
-    return g_origPresent1(sc, sync, flags, p);
+    return ((Present1Fn)OrigOf(sc, 22, (void*)g_origPresent1))(sc, sync, flags, p);
 }
 static HRESULT STDMETHODCALLTYPE HkSetColorSpace(IDXGISwapChain3* sc, DXGI_COLOR_SPACE_TYPE cs) {
-    HRESULT hr = g_origSetColorSpace(sc, cs);
+    HRESULT hr = ((SetColorSpaceFn)OrigOf(sc, 38, (void*)g_origSetColorSpace))(sc, cs);
     if (SUCCEEDED(hr)) {
         AcquireSRWLockExclusive(&g_chainLock);
         for (auto& c : g_chains) if (c.sc == (IDXGISwapChain*)sc) c.colorSpace = (UINT)cs;

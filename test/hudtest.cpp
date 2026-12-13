@@ -16,6 +16,13 @@
 
 #define CHECK(x) do { HRESULT _hr = (x); if (FAILED(_hr)) { printf("FAILED %s: %08lX\n", #x, _hr); return 1; } } while (0)
 
+// LARP_TEST_FOREIGN=1: acts like another mod's overlay that hooks Present on top of the DLL's hook, after which the
+// game makes one more swap chain (what happened with VISE in the game).
+typedef HRESULT (STDMETHODCALLTYPE* PresentFn)(IDXGISwapChain*, UINT, UINT);
+static PresentFn g_prevPresent = nullptr;
+static int g_foreignCalls = 0;
+static HRESULT STDMETHODCALLTYPE ForeignPresent(IDXGISwapChain* sc, UINT a, UINT b) { g_foreignCalls++; return g_prevPresent(sc, a, b); }
+
 int main(int argc, char** argv) {
     SetEnvironmentVariableA("LARP_SPEEDO_STATE", "Local\\LarpSpeedoStateTest");
     if (argc < 3) return 2;
@@ -43,6 +50,16 @@ int main(int argc, char** argv) {
     sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT; sd.BufferCount = 3; sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
     IDXGISwapChain1* sc1; CHECK(fac->CreateSwapChainForHwnd(queue, wnd, &sd, nullptr, nullptr, &sc1));
     IDXGISwapChain3* sc; CHECK(sc1->QueryInterface(IID_PPV_ARGS(&sc)));
+    if (getenv("LARP_TEST_FOREIGN")) {
+        void** vt = *(void***)sc; DWORD old;
+        VirtualProtect(&vt[8], sizeof(void*), PAGE_READWRITE, &old);
+        g_prevPresent = (PresentFn)vt[8]; vt[8] = (void*)ForeignPresent;
+        VirtualProtect(&vt[8], sizeof(void*), old, &old);
+        HWND wnd2 = CreateWindowA("hudtest", "hudtest2", WS_POPUP, 0, 0, 64, 64, nullptr, nullptr, wc.hInstance, nullptr);
+        DXGI_SWAP_CHAIN_DESC1 sd2 = sd; sd2.Width = 64; sd2.Height = 64;
+        IDXGISwapChain1* extra; CHECK(fac->CreateSwapChainForHwnd(queue, wnd2, &sd2, nullptr, nullptr, &extra));
+        printf("foreign Present hook on top, second swap chain made\n"); fflush(stdout);
+    }
     if (hdr) printf("SetColorSpace1(HDR10): %08lX\n", sc->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020));
 
     ID3D12CommandAllocator* alloc; CHECK(dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&alloc)));
@@ -128,5 +145,6 @@ int main(int argc, char** argv) {
         }
     }
     printf("device removed reason: %08lX\n", dev->GetDeviceRemovedReason());
+    if (g_prevPresent) printf("foreign hook calls: %d (no runaway)\n", g_foreignCalls);
     return 0;
 }
