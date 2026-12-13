@@ -88,6 +88,11 @@ static void Update(bool inCar, uint64_t car, float speedMs, float* rpm, int* gea
     if (g_state == 0) { StartSearch(); return; }
     if (g_state == 3 && GetTickCount() - g_lastSearch > 60000) { InterlockedExchange(&g_state, 0); return; }   // try again later
     if (g_state != 2) return;
+    // The object's speed is the car's speed smoothed (it trails by about a third of a second), so under hard
+    // acceleration the two differ by several mph. Compare against the car's speed smoothed the same way.
+    static float trail = 0; static DWORD trailTick = 0; static uint64_t trailCar = 0;
+    { const DWORD now = GetTickCount(); float dt = (now - trailTick) * 0.001f; trailTick = now;
+      if (car != trailCar || dt > 0.5f) { trailCar = car; trail = speedMs; } else trail += (speedMs - trail) * (1.f - expf(-dt / 0.35f)); }
     int best = -1, alive = 0;
     float eff[kMax];
     for (int i = 0; i < g_count; i++) {
@@ -95,7 +100,7 @@ static void Update(bool inCar, uint64_t car, float speedMs, float* rpm, int* gea
         eff[i] = 99.f;
         if (!Read(g_slots[i], &vt, sizeof vt) || vt != g_vt || !Read(g_slots[i] + kSpeed, &v, sizeof v)) { g_err[i] = 99.f; continue; }
         alive++;
-        if (speedMs > 2.f) g_err[i] += (fabsf(v - speedMs) - g_err[i]) * 0.12f;      // only moving tells the cars apart
+        if (speedMs > 2.f) g_err[i] += (fabsf(v - trail) - g_err[i]) * 0.12f;      // only moving tells the cars apart
         // A car can have a second object that carries its speed but whose engine never turns (revs stay 0).
         // Picking that one left the needle on idle while driving, so an object like that does not count.
         float r = 0;
@@ -103,7 +108,7 @@ static void Update(bool inCar, uint64_t car, float speedMs, float* rpm, int* gea
         // A car in traffic can match the player's speed for a moment. To count, an object must have followed the
         // player's speed without a break for a while, through a real change of speed.
         if (speedMs > 2.f) {
-            if (fabsf(v - speedMs) < 1.2f) { if (run[i]++ == 0) { runLo[i] = runHi[i] = speedMs; } if (speedMs < runLo[i]) runLo[i] = speedMs; if (speedMs > runHi[i]) runHi[i] = speedMs; }
+            if (fabsf(v - trail) < 1.2f) { if (run[i]++ == 0) { runLo[i] = runHi[i] = speedMs; } if (speedMs < runLo[i]) runLo[i] = speedMs; if (speedMs > runHi[i]) runHi[i] = speedMs; }
             else run[i] = 0;
         }
         bool proven = run[i] >= 30 && runHi[i] - runLo[i] >= 2.5f;
