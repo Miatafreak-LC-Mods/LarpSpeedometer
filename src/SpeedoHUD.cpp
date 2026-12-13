@@ -33,7 +33,7 @@ static const int   kTachY = 2048, kTach = 512;   // tachometer: plate at (0, kTa
 static const float kTachScale = 0.72f;           // its height, as a share of the dial's
 static const int   kMarksY = 1024;               // markings layer (the plate is at y = 0)
 static const int   kFaceH = 839;                 // face occupies 1024 x 839 at the top of the atlas
-static const int   kGlyphY = 864, kGlyphW = 72, kGlyphH = 96, kGlyphFont = 74;
+static const int   kGlyphY = 864, kGlyphY2 = 1888, kGlyphW = 72, kGlyphH = 96, kGlyphFont = 74;
 static const float kDialH = 0.28f, kMarginX = 0.010f, kMarginY = 0.05f;
 static const float kMaxMph = 160.f;
 
@@ -515,13 +515,14 @@ static int Text(Vtx* v, int n, const char* s, float cx, float cy, float fontH, f
     float x = cx - total / 2;
     const float cellH = fontH * kGlyphH / kGlyphFont, cellW = cellH * kGlyphW / kGlyphH;
     for (const char* p = s; *p; p++) {
-        int gi = *p >= '0' && *p <= '9' ? *p - '0' : *p == 'N' ? 10 : *p == 'E' ? 11 : *p == 'S' ? 12 : *p == 'W' ? 13 : -1;
+        int gi = *p >= '0' && *p <= '9' ? *p - '0' : *p == 'N' ? 10 : *p == 'E' ? 11 : *p == 'S' ? 12 : *p == 'W' ? 13 : *p == 'R' ? 14 : -1;
+        const int gcol = gi < 14 ? gi : gi - 14, grow = gi < 14 ? kGlyphY : kGlyphY2;      // the first row holds 14, the rest are in a second row
         float adv = fontH * (*p >= '0' && *p <= '9' ? 0.58f : 0.70f);
         if (gi >= 0) {
             float gx = x + adv / 2 - cellW / 2;
             n = Quad(v, n, gx, cy - cellH / 2, gx + cellW, cy + cellH / 2,
-                     (gi * kGlyphW + 0.5f) / kAtlasW, (kGlyphY + 0.5f) / kAtlasH,
-                     ((gi + 1) * kGlyphW - 0.5f) / kAtlasW, (kGlyphY + kGlyphH - 0.5f) / kAtlasH, r, g, b, a, 0);
+                     (gcol * kGlyphW + 0.5f) / kAtlasW, (grow + 0.5f) / kAtlasH,
+                     ((gcol + 1) * kGlyphW - 0.5f) / kAtlasW, (grow + kGlyphH - 0.5f) / kAtlasH, r, g, b, a, 0);
         }
         x += adv;
     }
@@ -631,8 +632,8 @@ static void Draw(IDXGISwapChain* sc) {
     if (want && st->rpm >= 0) {
         rpmTarget = kIdle + (st->rpm > 1 ? 1 : st->rpm) * (kShift - kIdle);
         shownGear = st->gear;
-        gearKnown = shownGear >= 1 && shownGear <= 9;
-        gear = gearKnown ? (shownGear > 6 ? 6 : shownGear) : 1;      // so the simulation carries on from here if the value goes away
+        gearKnown = (shownGear >= 1 && shownGear <= 9) || shownGear == -1;                    // -1: reverse
+        gear = shownGear >= 1 ? (shownGear > 6 ? 6 : shownGear) : 1;      // so the simulation carries on from here if the value goes away
     } else if (want) {
         static const float top[6] = {32, 55, 80, 106, 133, 170};     // mph at the shift point in each gear
         float load = st->mphRate / 9.f;                              // how hard it is accelerating, 0..1
@@ -694,7 +695,8 @@ static void Draw(IDXGISwapChain* sc) {
         n = Quad(v, n, tx0, ty0, tx0 + th, ty0 + th, 0.5f, tv0, 1, tv1, 1, 1, 1, tachAlpha, 0);
         n = Quad(v, n, tx0, ty0, tx0 + th, ty0 + th, (tx0 - tcx) / Rt, (ty0 - tcy) / Rt, (tx0 + th - tcx) / Rt, (ty0 + th - tcy) / Rt, 1, 1, 1, tachAlpha, 2);
         if (gearKnown) {
-            char g[2] = {(char)('0' + shownGear), 0};
+            // the game holds reverse while the car stands on the brake: that reads as N, and as R once it moves
+            char g[2] = {shownGear == -1 ? (st->mph < 1.5f ? 'N' : 'R') : (char)('0' + shownGear), 0};
             const float gh = 0.11f * th, goff = 0.0015f * H;
             n = Text(v, n, g, tcx + goff, tcy + 0.36f * Rt + goff, gh, 0, 0, 0, 0.56f * tachAlpha);
             n = Text(v, n, g, tcx, tcy + 0.36f * Rt, gh, 1, 1, 1, tachAlpha);

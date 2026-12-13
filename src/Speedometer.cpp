@@ -81,25 +81,41 @@ static void Update(bool inCar, uint64_t car, float speedMs, float* rpm, int* gea
     if (!g_vt) g_vt = (uintptr_t)getGameBase() + kVtRva;
     if (!inCar) return;
     static uint64_t lastCar = 0;
-    if (car != lastCar) { lastCar = car; g_chosen = -1; for (float& e : g_err) e = 5.f; }   // a different car: work it out again
+    static int still[kMax];   // updates in a row that an object's revs sat at zero while the car was moving
+    static int run[kMax]; static float runLo[kMax], runHi[kMax];   // how long, and over what speeds, an object has followed the player
+    if (car != lastCar) { lastCar = car; g_chosen = -1; for (float& e : g_err) e = 5.f; for (int& n : still) n = 0; for (int& n : run) n = 0; }   // a different car: work it out again
     if (g_state == 0) { StartSearch(); return; }
     if (g_state == 3 && GetTickCount() - g_lastSearch > 60000) { InterlockedExchange(&g_state, 0); return; }   // try again later
     if (g_state != 2) return;
     int best = -1, alive = 0;
+    float eff[kMax];
     for (int i = 0; i < g_count; i++) {
         uintptr_t vt = 0; float v = 0;
+        eff[i] = 99.f;
         if (!Read(g_slots[i], &vt, sizeof vt) || vt != g_vt || !Read(g_slots[i] + kSpeed, &v, sizeof v)) { g_err[i] = 99.f; continue; }
         alive++;
         if (speedMs > 2.f) g_err[i] += (fabsf(v - speedMs) - g_err[i]) * 0.12f;      // only moving tells the cars apart
-        if (best < 0 || g_err[i] < g_err[best]) best = i;
+        // A car can have a second object that carries its speed but whose engine never turns (revs stay 0).
+        // Picking that one left the needle on idle while driving, so an object like that does not count.
+        float r = 0;
+        if (speedMs > 4.f && Read(g_slots[i] + kRpm, &r, sizeof r) && r < 0.005f) { if (still[i] < 1000) still[i]++; } else if (speedMs > 4.f) still[i] = 0;
+        // A car in traffic can match the player's speed for a moment. To count, an object must have followed the
+        // player's speed without a break for a while, through a real change of speed.
+        if (speedMs > 2.f) {
+            if (fabsf(v - speedMs) < 1.2f) { if (run[i]++ == 0) { runLo[i] = runHi[i] = speedMs; } if (speedMs < runLo[i]) runLo[i] = speedMs; if (speedMs > runHi[i]) runHi[i] = speedMs; }
+            else run[i] = 0;
+        }
+        bool proven = run[i] >= 30 && runHi[i] - runLo[i] >= 2.5f;
+        eff[i] = g_err[i] + (still[i] > 12 ? 50.f : 0.f) + (proven || i == g_chosen ? 0.f : 10.f);
+        if (best < 0 || eff[i] < eff[best]) best = i;
     }
     if (alive == 0) { if (GetTickCount() - g_lastSearch > 30000) InterlockedExchange(&g_state, 0); return; }   // the objects moved: look again
     // Once picked it stays picked for this car: in a burnout or a slide the object's (wheel) speed and the
     // car's own speed differ, and that must not drop it. It only moves when another one is clearly the match.
-    if (g_chosen >= 0 && best >= 0 && best != g_chosen && g_err[best] < 0.4f && g_err[g_chosen] > 2.5f) g_chosen = -1;
-    if (g_chosen < 0 && best >= 0 && g_err[best] < 0.6f) {
+    if (g_chosen >= 0 && best >= 0 && best != g_chosen && eff[best] < 0.4f && eff[g_chosen] > 2.5f) g_chosen = -1;
+    if (g_chosen < 0 && best >= 0 && eff[best] < 0.6f) {
         bool clear = true;
-        for (int i = 0; i < g_count; i++) if (i != best && g_err[i] < g_err[best] + 0.5f) clear = false;
+        for (int i = 0; i < g_count; i++) if (i != best && eff[i] < eff[best] + 0.5f) clear = false;
         if (clear) {
             g_chosen = best;
             char line[96]; snprintf(line, sizeof line, "Speedometer: engine object %d of %ld is this car's", best, g_count); logLine(line);
@@ -110,7 +126,7 @@ static void Update(bool inCar, uint64_t car, float speedMs, float* rpm, int* gea
     if (!Read(g_slots[g_chosen] + kRpm, &r, sizeof r) || !Read(g_slots[g_chosen] + kGear, &g, sizeof g)) return;
     if (!(r >= -0.05f && r <= 1.05f)) return;
     *rpm = r < 0 ? 0 : r > 1 ? 1 : r;
-    *gear = g >= 1 && g <= 9 ? g : 0;
+    *gear = g >= 1 && g <= 9 ? g : g == 0 ? -1 : 0;   // the game's 0 is reverse (also held at a standstill on the brake): -1 here
 }
 }  // namespace engine
 
@@ -309,6 +325,19 @@ static void ScriptMain() {
         Ped me = PLAYER::PLAYER_PED_ID();
         Vehicle veh = me.valid() ? PED::GET_VEHICLE_PED_IS_USING(me, FALSE) : Vehicle{};
         bool inCar = veh.valid();
+        {   // research for automatic themes: note each vehicle's model and class once, when the player gets in
+            static uint64_t lastVeh = 0;
+            uint64_t id = inCar ? ((uint64_t)veh.a ^ ((uint64_t)veh.b << 32)) : 0;
+            if (id != lastVeh) {
+                lastVeh = id;
+                if (inCar) {
+                    char line[128];
+                    snprintf(line, sizeof line, "Speedometer: vehicle model %08X class %08X", (unsigned)ENTITY::GET_ENTITY_MODEL(veh),
+                             (unsigned)vh::invoke<Hash>(0xB9A1D69F41F0839Eull, veh));   // VEHICLE::GET_VEHICLE_CLASS
+                    logLine(line);
+                }
+            }
+        }
         float speed = inCar ? ENTITY::GET_ENTITY_SPEED(veh) : 0.f;   // metres per second
         if (!std::isfinite(speed) || speed < 0) speed = 0;
         float mph = speed * 2.23694f;

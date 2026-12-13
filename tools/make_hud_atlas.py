@@ -23,6 +23,7 @@ TACH_Y, TACH = 2048, 512   # tachometer: plate at (0, TACH_Y), markings at (TACH
 # The game only has revs from idle to limit, so the mod puts the limit a little way into the red, whatever the numbers.
 MARKS_Y = 1024          # the markings layer sits below the plate, so the plate can have its own opacity
 GLYPH_Y, GLYPH_W, GLYPH_H, GLYPH_FONT = 864, 72, 96, 74
+GLYPH_Y2 = 1888         # second glyph row (the first holds 14): R for reverse
 SS = 3
 S = FACE_H * SS
 W = AW * SS
@@ -149,12 +150,12 @@ def tach_face(t):
     return img.resize((TACH, TACH), Image.LANCZOS), with_shadow(marks, blur=n * 0.005, offset=n * 0.002).resize((TACH, TACH), Image.LANCZOS)
 
 
-def glyphs():
+def glyphs(chars="0123456789NESW"):
     row = Image.new("RGBA", (AW, GLYPH_H), (0, 0, 0, 0))
     d = ImageDraw.Draw(row)
     f = ImageFont.truetype("C:/Windows/Fonts/bahnschrift.ttf", GLYPH_FONT)
     f.set_variation_by_axes([600, 100])
-    for i, ch in enumerate("0123456789NESW"):
+    for i, ch in enumerate(chars):
         d.text((i * GLYPH_W + GLYPH_W / 2, GLYPH_H / 2), ch, font=f, fill=(255, 255, 255, 255), anchor="mm")
     return row
 
@@ -227,6 +228,7 @@ if __name__ == "__main__":
         atlas.alpha_composite(plate, (0, 0))
         atlas.alpha_composite(marks, (0, MARKS_Y))
         atlas.alpha_composite(glyphs(), (0, GLYPH_Y))
+        atlas.alpha_composite(glyphs("R"), (0, GLYPH_Y2))
         tplate, tmarks = tach_face(t)
         atlas.alpha_composite(tplate, (0, TACH_Y))
         atlas.alpha_composite(tmarks, (TACH, TACH_Y))

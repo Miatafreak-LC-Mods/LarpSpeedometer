@@ -74,7 +74,7 @@ int main(int argc, char** argv) {
 
     SpeedoState* st = OpenSpeedoState();
     if (!st) { printf("no shared state\n"); return 1; }
-    st->magic = kSpeedoMagic; st->inCar = 1; st->mph = 67; st->mphRate = 6; st->condition = 0.72f; st->rpm = 1.0f; st->gear = 4;
+    st->magic = kSpeedoMagic; st->inCar = 1; st->mph = 67; st->mphRate = 6; st->condition = 0.72f; st->rpm = 0.3f; st->gear = -1;
     strcpy_s(st->heading, "NE");
 
     UINT lastIndex = 0;
