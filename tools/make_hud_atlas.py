@@ -40,12 +40,12 @@ THEMES = {
     "tuner": dict(font="C:/Windows/Fonts/bahnschrift.ttf", weight=600,
                   rim=(150, 155, 160, 150), face=(14, 16, 18, 165),
                   mark=(170, 230, 60), number=(170, 230, 60), red=(235, 55, 45), red_text=(255, 110, 95),
-                  label=(200, 200, 200), needle=(240, 225, 40), minor_step=2, tach_max=9, tach_red=8),
+                  label=(200, 200, 200), needle=(240, 225, 40), minor_step=2, tach_max=8, tach_red=6.5),
     # classic American look: chrome rim, black face, cream numerals, orange-red needle
     "muscle": dict(font="C:/Windows/Fonts/georgiab.ttf", weight=None,
                    rim=(214, 216, 220, 235), face=(8, 8, 9, 225),
                    mark=(238, 230, 205), number=(238, 230, 205), red=(200, 40, 30), red_text=(238, 230, 205),
-                   label=(238, 230, 205), needle=(245, 90, 30), minor_step=5, tach_max=6, tach_red=5),
+                   label=(238, 230, 205), needle=(245, 90, 30), minor_step=5, tach_max=8, tach_red=6.5),
 }
 
 
