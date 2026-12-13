@@ -72,3 +72,7 @@ Needs Visual Studio 2022 (C++), and Python 3 with Pillow and NumPy for the artwo
 | `src\SpeedoShared.h` | the block of memory the two share |
 | `tools\make_hud_atlas.py` | draws the dial artwork for each theme |
 | `test\hudtest.cpp` | bench that runs the renderer without the game |
+
+## Licence
+
+MIT, see [LICENSE](LICENSE).
