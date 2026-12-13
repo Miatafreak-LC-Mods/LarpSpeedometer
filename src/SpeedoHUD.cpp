@@ -31,6 +31,7 @@
 static const int   kAtlasW = 1024, kAtlasH = 3072;
 // seven-segment LED readouts (tools\make_hud_atlas.py): cells 0-9, r, n, all segments; then the windows for one and three digits
 static const int   kLedY = 2560, kLedW = 76, kLedH = 128, kLedAdv = 58, kLedPad = 8, kLedWinY = 2704, kLedWin3X = 100;
+static const int   kDigY = 2840, kDigW = 96, kDigH = 120, kDigFont = 88;   // the theme's own digits, for the speedometer's numbers
 static const int   kMaxLooks = 8;
 static const int   kTachY = 2048, kTach = 512;   // tachometer: plate at (0, kTachY), markings at (kTach, kTachY)
 static const float kTachScale = 0.72f;           // its height, as a share of the dial's
@@ -233,7 +234,9 @@ struct Layout { float dx, dy, scale; bool show; };      // dx, dy: shift in scre
 static Layout                g_lay[2] = {{0, 0, 1, true}, {0, 0, 1, true}};
 // A look is one set of artwork with what goes with it. Look 0 is hud.bin (its settings are in hud.ini); the others are
 // themes\<name>.bin with <name>.ini, loaded for the vehicle classes (the scanner's Type) that use them.
-struct Look { bool ok; char name[24]; float needle[3], tachMax, tachRed, speedMax, background; bool led; };   // background: 0..1, or -1 = hud.ini's
+struct Look { bool ok; char name[24]; float needle[3], tachMax, tachRed, speedMax, background; bool led;   // background: 0..1, or -1 = hud.ini's
+              int speedSteps; float numSize, numR, numAdv, num[3], numRed[3], speedRed; bool numShadow; };  // the speedometer's numbers
+static bool                  g_autoRange = true;   // hud.ini speed_range: auto = the dial's range follows the vehicle's top speed
 static Look                  g_looks[kMaxLooks];
 static int                   g_lookCount = 1;
 static int                   g_classLook[64];      // per vehicle class: which look, 0 = hud.bin
@@ -460,12 +463,22 @@ static bool Init(ID3D12CommandQueue* queue) {
         if (!(L.tachRed > 1 && L.tachRed < L.tachMax)) L.tachRed = L.tachMax * 0.8f;
         if (!(L.speedMax >= 40 && L.speedMax <= 400)) L.speedMax = 160;
         L.led = theme && GetPrivateProfileIntA("hud", "led", 0, file) != 0;
+        auto num = [&](const char* key, const char* def) { GetPrivateProfileStringA("hud", key, def, v, sizeof v, file); return (float)atof(v); };
+        auto col = [&](const char* key, const char* def, float* out) { GetPrivateProfileStringA("hud", key, def, v, sizeof v, file); unsigned c = strtoul(v, nullptr, 16);
+                                                                       out[0] = ((c >> 16) & 0xFF) / 255.f; out[1] = ((c >> 8) & 0xFF) / 255.f; out[2] = (c & 0xFF) / 255.f; };
+        // the defaults are those of hud.bin as shipped (the tuner look), whose settings file is the user's own hud.ini
+        L.speedSteps = (int)num("speed_steps", "8"); if (L.speedSteps < 2 || L.speedSteps > 16) L.speedSteps = 8;
+        L.numSize = num("num_size", "0.1612"); L.numR = num("num_r", "0.6346"); L.numAdv = num("num_advance", "0.568"); L.speedRed = num("speed_red", "0.8125");
+        col("number", "AAE63C", L.num); col("number_red", "FF6E5F", L.numRed);
+        L.numShadow = GetPrivateProfileIntA("hud", "number_shadow", 1, file) != 0;
         const int tb = theme ? GetPrivateProfileIntA("hud", "background", -1, file) : -1;   // a theme with a coloured face keeps it solid
         L.background = tb < 0 ? -1.f : (tb > 100 ? 100 : tb) / 100.f;
     };
     readLook(g_looks[0], ini, false);
     g_looks[0].ok = true; strcpy_s(g_looks[0].name, "hud.bin");
     char lm[8];
+    GetPrivateProfileStringA("hud", "speed_range", "auto", lm, sizeof lm, ini);
+    g_autoRange = _stricmp(lm, "theme") != 0 && strcmp(lm, "0") != 0;
     GetPrivateProfileStringA("hud", "led", "auto", lm, sizeof lm, ini);
     g_ledMode = !_stricmp(lm, "on") || !strcmp(lm, "1") ? 1 : !_stricmp(lm, "off") || !strcmp(lm, "0") ? 2 : 0;
     char lc[16];
@@ -584,6 +597,21 @@ static int Text(Vtx* v, int n, const char* s, float cx, float cy, float fontH, f
                      ((gcol + 1) * kGlyphW - 0.5f) / kAtlasW, (grow + kGlyphH - 0.5f) / kAtlasH, r, g, b, a, 0);
         }
         x += adv;
+    }
+    return n;
+}
+
+// A number in the theme's own digits, centred on (cx, cy). fontH is the type size; adv the width of a digit in type sizes.
+static int Digits(Vtx* v, int n, const char* text, float cx, float cy, float fontH, float adv, float r, float g, float b, float a) {
+    const int len = (int)strlen(text);
+    const float cellW = fontH * kDigW / kDigFont, cellH = fontH * kDigH / kDigFont, step = fontH * adv;
+    float x = cx - step * len / 2;
+    for (int i = 0; i < len; i++, x += step) {
+        const int d = text[i] - '0';
+        if (d < 0 || d > 9) continue;
+        const float gx = x + step / 2 - cellW / 2;
+        n = Quad(v, n, gx, cy - cellH / 2, gx + cellW, cy + cellH / 2, (d * kDigW + 0.5f) / kAtlasW, (kDigY + 0.5f) / kAtlasH,
+                 ((d + 1) * kDigW - 0.5f) / kAtlasW, (kDigY + kDigH - 0.5f) / kAtlasH, r, g, b, a, 0);
     }
     return n;
 }
@@ -709,7 +737,17 @@ static void Draw(IDXGISwapChain* sc) {
     const Look& L = g_looks[look];
     const bool led = g_ledMode == 1 || (g_ledMode == 0 && L.led);
     const float bgOp = L.background >= 0 ? L.background : g_background;
-    const float shown = pos > L.speedMax ? L.speedMax : pos;
+    // The speedometer's range: the theme's own, or with speed_range=auto the smallest whole step that leaves the vehicle's
+    // top speed (the game's estimate) a little room. The marks stay where they are; only the numbers change.
+    static float range = 160;
+    if (want) {
+        range = L.speedMax;
+        if (g_autoRange && st->topMph > 15.f) {
+            static const float kStep[] = {5, 10, 15, 20, 25, 30, 40, 50};
+            for (float stp : kStep) if (L.speedSteps * stp >= st->topMph * 1.08f) { range = L.speedSteps * stp; break; }
+        }
+    }
+    const float shown = pos > range ? range : pos;
     const float tMax = L.tachMax, tRed = L.tachRed;
     const float kIdle = (tMax <= 4 ? 0.6f : 0.8f) / tMax, kShift = (tRed + (tMax - tRed) * 0.33f) / tMax;
     float rpmTarget = kIdle;
@@ -770,6 +808,15 @@ static void Draw(IDXGISwapChain* sc) {
     if (bgOp > 0.004f)
         n = Quad(v, n, x0, y0, x0 + cw, y0 + ch, 0, 0, 1, (float)kFaceH / kAtlasH, 1, 1, 1, shownAlpha * bgOp, 0);
     n = Quad(v, n, x0, y0, x0 + cw, y0 + ch, 0, (float)kMarksY / kAtlasH, 1, (float)(kMarksY + kFaceH) / kAtlasH, 1, 1, 1, shownAlpha, 0);
+    for (int i = 0; i <= L.speedSteps; i++) {           // the numbers round the dial, in the theme's own digits
+        char t[8]; snprintf(t, sizeof t, "%d", (int)lroundf(range * i / L.speedSteps));
+        const float a = (225.f - 270.f * i / L.speedSteps) * 0.01745329f, nx = cx + R * L.numR * cosf(a), ny = cy - R * L.numR * sinf(a);
+        const bool red = (float)i / L.speedSteps >= L.speedRed - 0.001f;
+        const float* c = red ? L.numRed : L.num;
+        const float so = 0.0045f * R;
+        if (L.numShadow) n = Digits(v, n, t, nx + so, ny + so, R * L.numSize, L.numAdv, 0, 0, 0, 0.6f * shownAlpha);
+        n = Digits(v, n, t, nx, ny, R * L.numSize, L.numAdv, c[0], c[1], c[2], shownAlpha);
+    }
     n = Quad(v, n, x0, y0, x0 + cw, y0 + ch, (x0 - cx) / R, (y0 - cy) / R, (x0 + cw - cx) / R, (y0 + ch - cy) / R, 1, 1, 1, shownAlpha, 1);
     }
     const float th0 = kTachScale * ch0, th = th0 * g_lay[1].scale, Rt = 0.47f * th;
@@ -816,7 +863,7 @@ static void Draw(IDXGISwapChain* sc) {
 
     const bool hdr = c.colorSpace == (UINT)DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
     const bool srgbTarget = bd.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || bd.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
-    const float angle = (225.f - 270.f * shown / L.speedMax) * 0.01745329f;
+    const float angle = (225.f - 270.f * shown / range) * 0.01745329f;
     float consts[12] = {W, H, hdr ? 1.f : srgbTarget ? 2.f : 0.f, g_nits,
                         angle, cond < 0 ? 0 : cond > 1 ? 1 : cond, (225.f - 270.f * rpmPos) * 0.01745329f, 1.f / R,
                         L.needle[0], L.needle[1], L.needle[2], 1.f / Rt};

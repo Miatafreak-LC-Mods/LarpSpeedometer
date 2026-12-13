@@ -6,6 +6,8 @@
                         y=2048  tachometer plate (512x512) and, at x=512, its markings
                         y=2560  LED row: seven-segment 0-9, r, n and all segments (76x128 cells)
                         y=2704  LED windows: one digit (92x128 at x=0) and three digits (216x128 at x=100)
+                        y=2840  the theme's own digits 0-9 in white (96x120 cells): the mod draws the speedometer's numbers
+                                with them, so the dial's range can follow the vehicle's top speed
                       The needles and the condition arc are drawn by the mod's shader, so they are not in here.
   <out>\<theme>.ini   what the mod needs to know about the theme: needle colour, tachometer scale, speedometer range, LED readouts
 
@@ -27,6 +29,7 @@ GLYPH_Y, GLYPH_W, GLYPH_H, GLYPH_FONT = 864, 72, 96, 74
 GLYPH_Y2 = 1888
 LED_Y, LED_W, LED_H, LED_DIGIT_H, LED_ADV, LED_PAD = 2560, 76, 128, 84, 58, 8     # the same numbers are in SpeedoHUD.cpp
 LED_WIN_Y, LED_WIN3_X = 2704, 100
+DIG_Y, DIG_W, DIG_H, DIG_FONT = 2840, 96, 120, 88                                # the same numbers are in SpeedoHUD.cpp
 SS = 3
 START, SWEEP = 225.0, 270.0
 ARC_FROM, ARC_TO = -42.0, 42.0
@@ -95,7 +98,7 @@ def with_shadow(layer, blur, offset, strength=0.8):
     return out
 
 
-def dial(t, size, cx, cy, r, vmax, red, major, mid, minor, label_of, num_size, num_r, mark, face=None):
+def dial(t, size, cx, cy, r, vmax, red, major, mid, minor, label_of, num_size, num_r, mark, face=None, numbers=True):
     """One dial on a canvas of `size`: returns (plate, markings). Values run 0..vmax over the 270 degree sweep."""
     plate = Image.new("RGBA", size, (0, 0, 0, 0))
     marks = Image.new("RGBA", size, (0, 0, 0, 0))
@@ -146,7 +149,7 @@ def dial(t, size, cx, cy, r, vmax, red, major, mid, minor, label_of, num_size, n
                 fill=col + (255 if is_major or is_mid else 195,), width=max(1, int(r * 2.128 * (w_maj if is_major else w_mid if is_mid else w_min))))
     f = fnt(t["font"][0], r * num_size * k, t["font"][1])
     v = 0.0
-    while v <= vmax + 1e-6:
+    while numbers and v <= vmax + 1e-6:
         inred = v >= red - 1e-6 and not t.get("plain_red")
         md.text(p(v, num_r), label_of(v), font=f, fill=(t.get("red_text", rc) if inred else mark) + (255,), anchor="mm")
         v += major
@@ -164,7 +167,7 @@ def speedo_face(t):
     top = t["speed_max"]
     step = 10 if top <= 100 else 20
     plate, marks, md = dial(t, size, cx, cy, r, top, t.get("speed_red", top + 1), step, step / 2, t.get("speed_minor", 5),
-                            lambda v: str(int(round(v))), t["s_num"] * (0.85 if top / step > 9 else 1), t["s_num_r"], t.get("tach_mark", t["mark"]), face=t.get("tach_face"))
+                            lambda v: str(int(round(v))), t["s_num"] * (0.85 if top / step > 9 else 1), t["s_num_r"], t.get("tach_mark", t["mark"]), face=t.get("tach_face"), numbers=False)   # the mod draws the numbers
     k = t["rim"][-1][0] / 0.968
     label(md, t, t["labels"][2], cx, cy - r * 0.30 * k, S * 0.040, t.get("tach_mark") if t.get("tach_face") else None)
     bw, bh, by = r * 0.34, r * 0.17, cy + r * 0.50
@@ -207,6 +210,21 @@ def glyphs(chars="0123456789NESW"):
 
 
 SEG = ["abcdef", "bc", "abged", "abgcd", "fgbc", "afgcd", "afgedc", "abc", "abcdefg", "abcdfg", "eg", "ceg", "abcdefg"]   # 0-9, r, n, all
+
+
+def digit_row(t):
+    """The theme's digits in white, for the speedometer's numbers (the mod tints and places them)."""
+    row = Image.new("RGBA", (AW, DIG_H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(row)
+    f = fnt(t["font"][0], DIG_FONT, t["font"][1])
+    for i in range(10):
+        d.text((i * DIG_W + DIG_W / 2, DIG_H / 2), str(i), font=f, fill=(255, 255, 255, 255), anchor="mm")
+    return row
+
+
+def digit_advance(t):
+    f = fnt(t["font"][0], DIG_FONT, t["font"][1])
+    return max(f.getlength(str(i)) for i in range(10)) / DIG_FONT
 
 
 def led_row():
@@ -263,12 +281,19 @@ if __name__ == "__main__":
         atlas.alpha_composite(leds, (0, LED_Y))
         atlas.alpha_composite(win1, (0, LED_WIN_Y))
         atlas.alpha_composite(win3, (LED_WIN3_X, LED_WIN_Y))
+        atlas.alpha_composite(digit_row(t), (0, DIG_Y))
         r, g, b, a = atlas.split()
         pm = Image.merge("RGBA", (ImageChops.multiply(r, a), ImageChops.multiply(g, a), ImageChops.multiply(b, a), a))
         with open(os.path.join(OUT, name + ".bin"), "wb") as fh:
             fh.write(pm.tobytes())
         with open(os.path.join(OUT, name + ".ini"), "w") as fh:
             fh.write("[hud]\nneedle=%02X%02X%02X\ntach_max=%g\ntach_red=%g\nspeed_max=%g\nled=%d\n" % (t["needle"] + (t["tach_max"], t["tach_red"], t["speed_max"], t["led"])))
+            top = t["speed_max"]; step = 10 if top <= 100 else 20; kk = t["rim"][-1][0] / 0.968
+            numc = t.get("tach_mark", t["mark"]); redc = t.get("red_text", t["red_c"])
+            fh.write("; the speedometer's numbers: how many steps the dial has, their size and distance from the centre (in dial radii), colours\n")
+            fh.write("speed_steps=%d\nnum_size=%.4f\nnum_r=%.4f\nnum_advance=%.3f\nnumber=%02X%02X%02X\nnumber_red=%02X%02X%02X\nspeed_red=%.4f\nnumber_shadow=%d\n" % (
+                (round(top / step), t["s_num"] * (0.85 if top / step > 9 else 1) * kk, t["s_num_r"] * kk, digit_advance(t)) + numc + redc +
+                (t["speed_red"] / top if "speed_red" in t else 2, 0 if t.get("tach_face") else 1)))
             if t.get("tach_face"):
                 fh.write("; a coloured face only reads when it is solid: this look ignores hud.ini's background\nbackground=100\n")
         print(name)

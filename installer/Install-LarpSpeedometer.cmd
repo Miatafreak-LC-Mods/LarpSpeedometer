@@ -17,7 +17,7 @@ exit /b %ERRORLEVEL%
 # It copies files into the LarpCity folder and nothing else: no downloads, no registry, no admin rights.
 
 $ErrorActionPreference = 'Stop'
-$Version = '1.0.5'
+$Version = '1.0.6'
 $Here    = Split-Path -Parent $env:LSP_SELF
 $Files   = Join-Path $Here 'files'
 $Mode    = "$env:LSP_A1".ToLower()

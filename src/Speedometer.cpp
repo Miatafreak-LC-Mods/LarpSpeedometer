@@ -73,7 +73,7 @@ static void StartSearch() {
     if (t) CloseHandle(t); else InterlockedExchange(&g_state, 3);
 }
 
-} static unsigned g_vehClass = 0; namespace engine {
+} static unsigned g_vehClass = 0; static float g_topMph = 0; static int g_gears = 0; namespace engine {
 // Call every tick. Gives revs 0..1 (or -1) and the gear (or 0) of the car the player drives.
 static void Update(bool inCar, uint64_t car, float speedMs, float* rpm, int* gear) {
     *rpm = -1.f; *gear = 0;
@@ -127,7 +127,8 @@ static void Update(bool inCar, uint64_t car, float speedMs, float* rpm, int* gea
     if (!Read(g_slots[g_chosen] + kRpm, &r, sizeof r) || !Read(g_slots[g_chosen] + kGear, &g, sizeof g)) return;
     if (!(r >= -0.05f && r <= 1.05f)) return;
     *rpm = r < 0 ? 0 : r > 1 ? 1 : r;
-    *gear = g >= 1 && g <= 9 ? g : g == 0 ? -1 : 0;   // the game's 0 is reverse (also held at a standstill on the brake): -1 here
+    *gear = g >= 1 && g <= 9 && !(g_gears > 0 && g > g_gears) ? g : g == 0 ? -1 : 0;   // a gear the vehicle does not have is a glitch: not shown
+    // the game's 0 is reverse (also held at a standstill on the brake): -1 here
 }
 }  // namespace engine
 
@@ -328,13 +329,18 @@ static void ScriptMain() {
         bool inCar = veh.valid();
         {   // research for automatic themes: note each vehicle's model and class once, when the player gets in
             static uint64_t lastVeh = 0;
-            if (!inCar) g_vehClass = 0;
+            if (!inCar) { g_vehClass = 0; g_topMph = 0; g_gears = 0; }
             uint64_t id = inCar ? ((uint64_t)veh.a ^ ((uint64_t)veh.b << 32)) : 0;
             if (id != lastVeh) {
                 lastVeh = id;
                 if (inCar) {
                     const unsigned cls = (unsigned)vh::invoke<Hash>(0xB9A1D69F41F0839Eull, veh);   // VEHICLE::GET_VEHICLE_CLASS, the scanner's Type
                     g_vehClass = cls < 1000 ? cls + 1 : 0;
+                    const float top = VEHICLE::GET_VEHICLE_ESTIMATED_MAX_SPEED(veh) * 2.23694f;          // m/s -> mph
+                    const int gears = vh::invoke<int>(0x5480F51BCA4DD119ull, veh);                        // VEHICLE::_GET_NUM_AVAILABLE_VEHICLE_GEARS
+                    g_topMph = std::isfinite(top) && top > 15.f && top < 500.f ? top : 0.f;
+                    g_gears = gears >= 1 && gears <= 20 ? gears : 0;
+                    { char l2[96]; snprintf(l2, sizeof l2, "Speedometer: top speed %.0f mph, %d gears", top, gears); logLine(l2); }
                     char line[128];
                     snprintf(line, sizeof line, "Speedometer: vehicle model %08X class %u", (unsigned)ENTITY::GET_ENTITY_MODEL(veh), cls);
                     logLine(line);
@@ -395,6 +401,8 @@ static void ScriptMain() {
             shared->rpm = rpm;
             shared->gear = gear;
             shared->vehClass = inCar ? g_vehClass : 0;
+            shared->topMph = g_topMph;
+            shared->gears = g_gears;
             strncpy_s(shared->heading, heading, _TRUNCATE);
             shared->scriptTick = GetTickCount();
             shared->magic = kSpeedoMagic;

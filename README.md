@@ -42,6 +42,7 @@
   | `class_<number>` | theme name or `none` | which theme a vehicle class uses, for example `class_5=sport` |
   | `led` | `auto` / `on` / `off` | LED readouts: as the theme says, on every vehicle, or never |
   | `led_color` | RRGGBB | LED colour, default `FF281E` |
+  | `speed_range` | `auto`, `theme` | `auto`: the speedometer's range follows the vehicle's top speed as the game estimates it. `theme`: each look keeps its own fixed range |
   | `speed_max`, `tach_max`, `tach_red` | numbers | scale of `hud.bin`, if you replace its artwork |
 
   Class numbers known so far: 3 Sedan, 4 SUV, 5 Muscle, 6 Sport, 20 Truck, 29 Pickup. The plugin logs `vehicle model ... class N` each time you enter a vehicle, which gives the number of any other class.
@@ -74,9 +75,9 @@ The mod needs one script hook: ViceHook **or** VISE (two different script hooks)
 
 | Option # | Download | Description |
 |---|---|---|
-| 1 | `LarpSpeedometer-1.0.5-installer.zip` | **Automatic install.** Detects your setup and installs the right files: the mod only if you already have VISE or ViceHook, or the mod plus ViceHook 0.9.0 if you have no script hook.<br><br>Extract the zip and run `Install-LarpSpeedometer.cmd`. |
-| 2 | `LarpSpeedometer-1.0.5.zip` | **Manual install.** Mod only. Use it if you already have VISE (`bin\vise_core.dll`) or ViceHook (`mods\ViceHook.dll`); your script hook is left alone. VISE is what [GTA 6 Custom Radio Station](https://github.com/kunaiss/GTA-6-Custom-Radio-Station) installs. |
-| 3 | `LarpSpeedometer-1.0.5-with-ViceHook.zip` | **Manual install.** Mod plus ViceHook 0.9.0. Use it only if you have no script hook. |
+| 1 | `LarpSpeedometer-1.0.6-installer.zip` | **Automatic install.** Detects your setup and installs the right files: the mod only if you already have VISE or ViceHook, or the mod plus ViceHook 0.9.0 if you have no script hook.<br><br>Extract the zip and run `Install-LarpSpeedometer.cmd`. |
+| 2 | `LarpSpeedometer-1.0.6.zip` | **Manual install.** Mod only. Use it if you already have VISE (`bin\vise_core.dll`) or ViceHook (`mods\ViceHook.dll`); your script hook is left alone. VISE is what [GTA 6 Custom Radio Station](https://github.com/kunaiss/GTA-6-Custom-Radio-Station) installs. |
+| 3 | `LarpSpeedometer-1.0.6-with-ViceHook.zip` | **Manual install.** Mod plus ViceHook 0.9.0. Use it only if you have no script hook. |
 
 Do not use option 3 if you already have VISE or ViceHook: two script hooks conflict.
 

@@ -75,7 +75,9 @@ int main(int argc, char** argv) {
     SpeedoState* st = OpenSpeedoState();
     if (!st) { printf("no shared state\n"); return 1; }
     st->magic = kSpeedoMagic; st->inCar = 1; st->mph = 67; st->mphRate = 6; st->condition = 0.72f; st->rpm = 1.0f; st->gear = 4;
-    { char c[8]; if (GetEnvironmentVariableA("LARP_TEST_CLASS", c, sizeof c)) st->vehClass = atoi(c) + 1; }
+    { char c[8]; if (GetEnvironmentVariableA("LARP_TEST_CLASS", c, sizeof c)) st->vehClass = atoi(c) + 1;
+      if (GetEnvironmentVariableA("LARP_TEST_TOP", c, sizeof c)) st->topMph = (float)atof(c);
+      if (GetEnvironmentVariableA("LARP_TEST_MPH", c, sizeof c)) st->mph = (float)atof(c); }
     strcpy_s(st->heading, "NE");
 
     UINT lastIndex = 0;
