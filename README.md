@@ -45,7 +45,19 @@
 - One script hook, either [ViceHook](https://github.com/0x000NULL/vicehook) 0.9.0+ or [VISE](https://github.com/letilav0/VISE) 0.5.0+ (VISE is what [GTA 6 Custom Radio Station](https://github.com/kunaiss/GTA-6-Custom-Radio-Station) installs)
 - Real RPM and gear require game build Xbox Series 1.0.2.1
 
-### Which zip
+### Option A: installer (easiest)
+
+- Download `LarpSpeedometer-1.0.3-installer.zip`, extract the whole zip anywhere, and double-click `Install-LarpSpeedometer.cmd`.
+- It finds the LarpCity folder (or asks for it), refuses to run while the game is open, and detects the script hook:
+  - VISE or ViceHook present: installs the mod only.
+  - Neither present: also installs ViceHook 0.9.0.
+- Updating keeps an existing `hud.ini` (settings and layout). The same script offers an uninstall.
+- It only copies files into the LarpCity folder: no downloads, no registry changes, no admin rights. It is a plain-text script; its source is [`installer/Install-LarpSpeedometer.cmd`](https://github.com/Miatafreak-LC-Mods/LarpSpeedometer/blob/main/installer/Install-LarpSpeedometer.cmd).
+- Windows may show a "Windows protected your PC" prompt for a downloaded script (More info > Run anyway). If you prefer not to run a script, use Option B.
+
+### Option B: manual, pick a zip
+
+#### Which zip
 
 ViceHook and VISE are two **different** script hooks. The mod runs on either one, and you need exactly one of them. (VISE ships a compatibility file that is also named `ViceHook.dll`, so go by the folder, not the file name.)
 
@@ -58,7 +70,7 @@ ViceHook and VISE are two **different** script hooks. The mod runs on either one
 - Do **not** use the `with-ViceHook` zip if you have VISE or ViceHook already. It would add a second script hook, and the two conflict.
 - Tested with VISE 0.5.0 and GTA 6 Custom Radio Station 1.7.3 running together with this mod.
 
-### Where the files go
+#### Where the files go
 
 - Extract the zip into the **LarpCity root folder**: the folder that contains `bin` and `mods` (commonly `%LOCALAPPDATA%\CNF-Larp-Community`, or wherever LarpCity was unpacked).
 - Let it merge into the existing `bin` and `mods` folders. Resulting layout:
