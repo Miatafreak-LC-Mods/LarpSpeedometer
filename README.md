@@ -42,18 +42,21 @@
 ### Requirements
 
 - LarpCity (the larp runner)
-- A script hook: [ViceHook](https://github.com/0x000NULL/vicehook) 0.9.0+ **or** [VISE](https://github.com/letilav0/VISE) 0.5.0+
+- One script hook, either [ViceHook](https://github.com/0x000NULL/vicehook) 0.9.0+ or [VISE](https://github.com/letilav0/VISE) 0.5.0+ (VISE is what [GTA 6 Custom Radio Station](https://github.com/kunaiss/GTA-6-Custom-Radio-Station) installs)
 - Real RPM and gear require game build Xbox Series 1.0.2.1
 
 ### Which zip
 
-| Your setup | Download from [Releases](https://github.com/Miatafreak-LC-Mods/LarpSpeedometer/releases) |
-|---|---|
-| **No script hook installed** (no `ViceHook.dll` in `mods` or in `bin`) | `LarpSpeedometer-1.0.3-with-ViceHook.zip` |
-| **ViceHook already installed** (`mods\ViceHook.dll` exists) | `LarpSpeedometer-1.0.3.zip` |
-| **VISE already installed** (`bin\ViceHook.dll` and `bin\vise_core.dll` exist, e.g. from a radio mod installer) | `LarpSpeedometer-1.0.3.zip` |
+ViceHook and VISE are two **different** script hooks. The mod runs on either one, and you need exactly one of them. (VISE ships a compatibility file that is also named `ViceHook.dll`, so go by the folder, not the file name.)
 
-- Do **not** install the `with-ViceHook` zip on top of an existing ViceHook or VISE install. Two `ViceHook.dll` modules in one process conflict.
+| Your setup | How to tell | Download from [Releases](https://github.com/Miatafreak-LC-Mods/LarpSpeedometer/releases) |
+|---|---|---|
+| **No script hook** | no `ViceHook.dll` in `mods` and no `vise_core.dll` in `bin` | `LarpSpeedometer-1.0.3-with-ViceHook.zip` (installs ViceHook for you) |
+| **ViceHook** | `mods\ViceHook.dll` exists | `LarpSpeedometer-1.0.3.zip` |
+| **VISE**, which includes everyone who installed [GTA 6 Custom Radio Station](https://github.com/kunaiss/GTA-6-Custom-Radio-Station) (its installer sets up VISE) | `bin\vise_core.dll` exists | `LarpSpeedometer-1.0.3.zip` |
+
+- Do **not** use the `with-ViceHook` zip if you have VISE or ViceHook already. It would add a second script hook, and the two conflict.
+- Tested with VISE 0.5.0 and GTA 6 Custom Radio Station 1.7.3 running together with this mod.
 
 ### Where the files go
 
