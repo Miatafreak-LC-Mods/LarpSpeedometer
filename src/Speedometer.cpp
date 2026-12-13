@@ -7,6 +7,8 @@
 // 0.25 mph and one condition-arc picture per 2 %, placed with parts.txt. ViceHook can't rotate images.
 // The needle runs on a time-based spring, so it glides however often the game lets the script run.
 #include <windows.h>
+#include <delayimp.h>
+#include <windows.h>
 #include <cstdio>
 #include <cmath>
 #include <cstring>
@@ -376,8 +378,31 @@ static void ScriptMain() {
     }
 }
 
+// ViceHook.dll is bound late (see build.cmd), so the mod also loads on a script hook that offers only part of
+// ViceHook's functions, such as VISE's stand-in. A function the hook lacks becomes one that returns 0.
+static uint64_t MissingFunction() { return 0; }
+static FARPROC WINAPI OnBindFailure(unsigned notify, PDelayLoadInfo) {
+    return notify == dliFailGetProc ? (FARPROC)MissingFunction : nullptr;
+}
+extern "C" const PfnDliHook __pfnDliFailureHook2 = OnBindFailure;
+
+static bool g_registered = false;
+
 BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
-    if (reason == DLL_PROCESS_ATTACH) scriptRegister(module, ScriptMain);
-    else if (reason == DLL_PROCESS_DETACH) scriptUnregister(module);
+    if (reason == DLL_PROCESS_ATTACH) {
+        // without these five the mod can't read the game: stay loaded and do nothing
+        HMODULE hook = GetModuleHandleA("ViceHook.dll");
+        static const char* need[] = {"scriptRegister", "scriptWait", "nativeInit", "nativePush64", "nativeCall"};
+        const char* missing = hook ? nullptr : "ViceHook.dll";
+        for (int i = 0; hook && i < 5; i++) if (!GetProcAddress(hook, need[i])) { missing = need[i]; break; }
+        if (missing) {
+            char line[160]; snprintf(line, sizeof line, "Speedometer: the script hook has no %s, the mod stays off\n", missing);
+            OutputDebugStringA(line);
+            if (hook && GetProcAddress(hook, "logLine")) logLine(line);
+            return TRUE;
+        }
+        scriptRegister(module, ScriptMain);
+        g_registered = true;
+    } else if (reason == DLL_PROCESS_DETACH && g_registered) scriptUnregister(module);
     return TRUE;
 }
