@@ -2,7 +2,7 @@
 
 ## Overview
 
-- Native HUD mod for GTA VI running under [LarpCity](https://github.com/larpcity/larp): an analog speedometer and tachometer.
+- Native HUD mod for [LarpCity](https://github.com/larpcity/larp): an analog speedometer and tachometer.
 - Rendered directly into the game's D3D12 swap chain back buffer, so the HUD is composited with the frame instead of being a separate overlay window.
 - Two components that exchange state through a shared memory mapping:
   - `Speedometer.asi`: script-hook plugin. Polls vehicle telemetry through script natives and reads engine RPM and gear from the game's engine objects in memory.
