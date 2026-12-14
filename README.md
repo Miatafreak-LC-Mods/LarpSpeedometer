@@ -5,7 +5,7 @@
 - Native HUD mod for [LarpCity](https://github.com/larpcity/larp): an analog speedometer and tachometer.
 - Rendered directly into the game's D3D12 swap chain back buffer, so the HUD is composited with the frame instead of being a separate overlay window.
 - Two components that exchange state through a shared memory mapping:
-  - `Speedometer.asi`: script-hook plugin. Polls vehicle telemetry through script natives and reads engine RPM and gear from the game's engine objects in memory.
+  - `Speedometer.asi`: script-hook plugin. Polls vehicle telemetry through script natives and reads engine RPM from the game's engine objects and the gear from the vehicle's gearbox, both in memory. Loads the renderer from `mods\speedo`.
   - `SpeedoHUD.dll`: renderer. Hooks DXGI swap chain creation and `Present`, and draws with its own D3D12 pipeline (SDR and HDR10 PQ output).
 - Read-only with respect to the game: no game memory is written and no game state is changed.
 
@@ -75,9 +75,9 @@ The mod needs one script hook: ViceHook **or** VISE (two different script hooks)
 
 | Option # | Download | Description |
 |---|---|---|
-| 1 | `LarpSpeedometer-1.0.8-installer.zip` | **Automatic install.** Detects your setup and installs the right files: the mod only if you already have VISE or ViceHook, or the mod plus ViceHook 0.9.0 if you have no script hook.<br><br>Extract the zip and run `Install-LarpSpeedometer.cmd`. |
-| 2 | `LarpSpeedometer-1.0.8.zip` | **Manual install.** Mod only. Use it if you already have VISE (`bin\vise_core.dll`) or ViceHook (`mods\ViceHook.dll`); your script hook is left alone. VISE is what [GTA 6 Custom Radio Station](https://github.com/kunaiss/GTA-6-Custom-Radio-Station) installs. |
-| 3 | `LarpSpeedometer-1.0.8-with-ViceHook.zip` | **Manual install.** Mod plus ViceHook 0.9.0. Use it only if you have no script hook. |
+| 1 | `LarpSpeedometer-1.0.9-installer.zip` | **Automatic install.** Detects your setup and installs the right files: the mod only if you already have VISE or ViceHook, or the mod plus ViceHook 0.9.0 if you have no script hook.<br><br>Extract the zip and run `Install-LarpSpeedometer.cmd`. |
+| 2 | `LarpSpeedometer-1.0.9.zip` | **Manual install.** Mod only. Use it if you already have VISE (`bin\vise_core.dll`) or ViceHook (`mods\ViceHook.dll`); your script hook is left alone. VISE is what [GTA 6 Custom Radio Station](https://github.com/kunaiss/GTA-6-Custom-Radio-Station) installs. |
+| 3 | `LarpSpeedometer-1.0.9-with-ViceHook.zip` | **Manual install.** Mod plus ViceHook 0.9.0. Use it only if you have no script hook. |
 
 Do not use option 3 if you already have VISE or ViceHook: two script hooks conflict.
 
@@ -89,6 +89,7 @@ Do not use option 3 if you already have VISE or ViceHook: two script hooks confl
   - **Classic**: the original dials on every vehicle (`class_themes=0`).
   - **Custom**: three questions (themes per class, LED readouts, background) and writes the answers to `hud.ini`.
   - **Uninstall**.
+- Places `Speedometer.asi` where the installed script hook loads it: `bin\plugins` for VISE, `mods` for ViceHook. Everything else goes to `mods\speedo`; the loose `mods\SpeedoHUD.dll` of 1.0.8 and older is removed.
 - Removes files that an earlier version of the installer put there and the new version no longer ships. It keeps a list in `mods\speedo\installed-files.txt` and only ever removes files on that list; settings are never removed.
 - Only copies files into the LarpCity folder: no downloads, no registry changes, no admin rights. It is a plain-text script; its source is [`installer/Install-LarpSpeedometer.cmd`](installer/Install-LarpSpeedometer.cmd).
 - Windows may show a "Windows protected your PC" prompt for a downloaded script (More info > Run anyway). To avoid running a script, use option 2 or 3.
@@ -100,14 +101,14 @@ Do not use option 3 if you already have VISE or ViceHook: two script hooks confl
 
 ```
 <LarpCity root>\
-  mods\SpeedoHUD.dll             renderer
+  mods\speedo\                  SpeedoHUD.dll (renderer), hud.ini, hud.bin, themes, README.txt
   mods\Speedometer.asi           telemetry plugin (loaded by ViceHook)
-  mods\speedo\                  hud.ini, hud.bin, themes, README.txt
   mods\ViceHook.dll              only in the with-ViceHook zip
   bin\plugins\Speedometer.asi    same plugin (loaded by VISE); not in the with-ViceHook zip
 ```
 
-- Both copies of `Speedometer.asi` can stay; a named mutex keeps a single instance running.
+- Both copies of `Speedometer.asi` can stay; a named mutex keeps a single instance running. With VISE alone, `mods\Speedometer.asi` is not needed and can be deleted.
+- Updating from 1.0.8 or older: delete `mods\SpeedoHUD.dll`. The renderer is now `mods\speedo\SpeedoHUD.dll`, loaded by `Speedometer.asi`.
 
 ### Steps
 

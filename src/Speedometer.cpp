@@ -26,6 +26,10 @@ namespace engine {
 static const uint32_t  kBuild = 1794606036;
 static const uintptr_t kVtRva = 0x662bb90, kLimit = 0x10000000000ull;
 static const int       kSpeed = 0x5C, kRpm = 0x23C, kGear = 0x378, kMax = 16;
+// kRpm and kGear are the engine SOUND's state: they follow the gearbox about half a second late. The gearbox itself:
+// reverse ratio at +0x1C, forward ratios from +0x20, int16 current gear at +0x72 (0 = reverse), int16 number of forward
+// gears at +0x76, engine speed 0.2 (idle)..1.0 (limit) at +0x80. The ratios and the count are constant for a car.
+static const int       kRatios = 0x1C, kGearNow = 0x72, kGearCount = 0x76, kRevs = 0x80, kBoxEnd = 0x84;
 static volatile LONG   g_state = 0;            // 0 not looked yet, 1 looking, 2 found, 3 not found
 static uintptr_t       g_vt = 0, g_slots[kMax];
 static volatile LONG   g_count = 0;
@@ -73,9 +77,54 @@ static void StartSearch() {
     if (t) CloseHandle(t); else InterlockedExchange(&g_state, 3);
 }
 
-} static unsigned g_vehClass = 0; static float g_topMph = 0; static int g_gears = 0; namespace engine {
+} static unsigned g_vehClass = 0; static float g_topMph = 0; static int g_gears = 0;
+
+// The car's real gearbox. The engine objects above belong to the engine SOUND, which keeps its own pretend gearbox: with
+// the real one held in a gear (a manual-gears mod) the two disagree. The real one is found the way the game's own
+// VEHICLE::_SET_VEHICLE_MAXIMUM_AND_MINIMUM_GEAR does it (build 1794606036): the vehicle from its handle, an index at
+// vehicle+0x9C, the object from a pool; in it int32 current gear at +0xD4 (0 = reverse), gears including reverse at +0xE4,
+// highest and lowest allowed gear at +0xE8 / +0xEC.
+namespace gearbox {
+static const uintptr_t kLockRva = 0xAAD44E0, kLockFn = 0x4B40, kUnlockFn = 0x4D9DAB0, kResolveFn = 0xD35050, kPoolFn = 0x5056860, kBoxVt = 0x6544220;
+static uintptr_t g_box = 0; static uint64_t g_boxCar = 0; static DWORD g_boxTry = 0;
+static uintptr_t Find(const Vehicle& veh) {
+    const uintptr_t base = (uintptr_t)getGameBase();
+    Vehicle h = veh; uintptr_t obj = 0;
+    __try {
+        ((void (*)(void*))(base + kLockFn))((void*)(base + kLockRva));          // the lock every script native takes
+        __try {
+            const uintptr_t v = (uintptr_t)((void* (*)(void*))(base + kResolveFn))(&h);
+            if (v) obj = (uintptr_t)((void* (*)(uint32_t))(base + kPoolFn))(*(uint32_t*)(v + 0x9C));
+        } __finally { ((void (*)(void*))(base + kUnlockFn))((void*)(base + kLockRva)); }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { obj = 0; }
+    return obj;
+}
+// The real gear: 1.., 0 = reverse, or -100 when not known. *locked: a mod holds the gearbox in one gear.
+static int Gear(bool inCar, const Vehicle& veh, uint64_t car, bool* locked) {
+    *locked = false;
+    static bool supported = getGameVersion() == engine::kBuild && getGameBase() != nullptr;
+    if (!supported || !inCar) { g_boxCar = 0; g_box = 0; return -100; }
+    const uintptr_t vt = (uintptr_t)getGameBase() + kBoxVt;
+    uintptr_t have = 0;
+    if (car != g_boxCar || !g_box || !engine::Read(g_box, &have, sizeof have) || have != vt) {
+        if (car == g_boxCar && GetTickCount() - g_boxTry < 1000) return -100;   // not found: try again once a second
+        g_boxCar = car; g_boxTry = GetTickCount();
+        g_box = Find(veh);
+        if (!g_box || !engine::Read(g_box, &have, sizeof have) || have != vt) { g_box = 0; return -100; }
+        logLine("Speedometer: the vehicle's gearbox found, the gear shown is the real one");
+    }
+    int32_t f[7];                                                              // +0xD4 current, +0xDC next, +0xE4 count, +0xE8 max, +0xEC min
+    if (!engine::Read(g_box + 0xD4, f, sizeof f)) return -100;
+    const int cur = f[0], count = f[4], hi = f[5], lo = f[6];
+    if (count < 1 || count > 12 || cur < 0 || cur >= count) return -100;
+    *locked = hi == lo && hi > 0;
+    return cur;
+}
+}  // namespace gearbox
+
+namespace engine {
 // Call every tick. Gives revs 0..1 (or -1) and the gear (or 0) of the car the player drives.
-static void Update(bool inCar, uint64_t car, float speedMs, float* rpm, int* gear) {
+static void Update(bool inCar, uint64_t car, float speedMs, int realGear, bool realLocked, float* rpm, int* gear) {
     *rpm = -1.f; *gear = 0;
     static bool supported = getGameVersion() == kBuild && getGameBase() != nullptr;
     if (!supported) return;
@@ -83,8 +132,9 @@ static void Update(bool inCar, uint64_t car, float speedMs, float* rpm, int* gea
     if (!inCar) return;
     static uint64_t lastCar = 0;
     static int still[kMax];   // updates in a row that an object's revs sat at zero while the car was moving
+    static float print[8]; static int16_t printCount = 0; static bool hasPrint = false;   // the picked car's gear ratios
     static int run[kMax]; static float runLo[kMax], runHi[kMax];   // how long, and over what speeds, an object has followed the player
-    if (car != lastCar) { lastCar = car; g_chosen = -1; for (float& e : g_err) e = 5.f; for (int& n : still) n = 0; for (int& n : run) n = 0; }   // a different car: work it out again
+    if (car != lastCar) { lastCar = car; g_chosen = -1; hasPrint = false; for (float& e : g_err) e = 5.f; for (int& n : still) n = 0; for (int& n : run) n = 0; }   // a different car: work it out again
     if (g_state == 0) { StartSearch(); return; }
     if (g_state == 3 && GetTickCount() - g_lastSearch > 60000) { InterlockedExchange(&g_state, 0); return; }   // try again later
     if (g_state != 2) return;
@@ -124,13 +174,33 @@ static void Update(bool inCar, uint64_t car, float speedMs, float* rpm, int* gea
         for (int i = 0; i < g_count; i++) if (i != best && eff[i] < eff[best] + 0.5f) clear = false;
         if (clear) {
             g_chosen = best;
+            hasPrint = Read(g_slots[best] + kRatios, print, sizeof print) && Read(g_slots[best] + kGearCount, &printCount, sizeof printCount);
             char line[96]; snprintf(line, sizeof line, "Speedometer: engine object %d of %ld is this car's", best, g_count); logLine(line);
         }
     }
     if (g_chosen < 0) return;
+    // The game hands these objects from car to car. The gear ratios are a car's fingerprint: when they change, this
+    // object is no longer the player's car, so work it out again at once (not when the speed match has drifted off).
+    if (hasPrint) {
+        float now[8]; int16_t cnt = 0;
+        if (Read(g_slots[g_chosen] + kRatios, now, sizeof now) && Read(g_slots[g_chosen] + kGearCount, &cnt, sizeof cnt) && (cnt != printCount || memcmp(now, print, sizeof now) != 0)) {
+            logLine("Speedometer: the engine object went to another car, looking again");
+            g_chosen = -1; hasPrint = false; for (float& e : g_err) e = 5.f; for (int& n : run) n = 0;
+            return;
+        }
+    }
     float r = -1; int g = 0;
     if (!Read(g_slots[g_chosen] + kRpm, &r, sizeof r) || !Read(g_slots[g_chosen] + kGear, &g, sizeof g)) return;
     if (!(r >= -0.05f && r <= 1.05f)) return;
+    // The needle shows the sound's late revs (+0x23C): recordings with a gear held by a manual-gears mod show that pair
+    // following the real gearbox (1.00 on the limiter in the held gear), while the early pair (+0x72 / +0x80) changes gear
+    // by itself at the automatic's usual speeds and its revs stop near 0.74. The gear comes from the real gearbox.
+    if (realGear >= 0) {
+        *rpm = r < 0 ? 0 : r > 1 ? 1 : r;
+        // an automatic standing on the brake reads as neutral (the sound's gear is 0 there); a held gear is shown as it is
+        *gear = realGear == 0 || (!realLocked && g == 0 && speedMs < 0.67f) ? -1 : realGear;
+        return;
+    }
     *rpm = r < 0 ? 0 : r > 1 ? 1 : r;
     *gear = g >= 1 && g <= 9 && !(g_gears > 0 && g > g_gears) ? g : g == 0 ? -1 : 0;   // a gear the vehicle does not have is a glitch: not shown
     // the game's 0 is reverse (also held at a standstill on the brake): -1 here
@@ -402,7 +472,10 @@ static void ScriptMain() {
             shared->mphRate = inCar ? rate : 0.f;
             shared->condition = cond;
             float rpm; int gear;
-            engine::Update(inCar, (uint64_t)veh.a ^ ((uint64_t)veh.b << 32), speed, &rpm, &gear);
+            const uint64_t carId = (uint64_t)veh.a ^ ((uint64_t)veh.b << 32);
+            bool held = false; const int real = gearbox::Gear(inCar, veh, carId, &held);
+            engine::Update(inCar, carId, speed, real, held, &rpm, &gear);
+            if (gear == 0 && real >= 0) gear = real == 0 || (!held && mph < 1.5f) ? -1 : real;   // the sound's object not found yet: the gear is still known
             shared->rpm = rpm;
             // The game's gear goes to 0 (reverse) under braking a little before the car has stopped. A car cannot change from
             // forwards to backwards without stopping, so until it has been below 1.5 mph the forward gear stays shown.
@@ -446,8 +519,28 @@ extern "C" const PfnDliHook __pfnDliFailureHook2 = OnBindFailure;
 static bool g_registered = false;
 static HANDLE g_once = nullptr;   // the share zip puts this file where ViceHook looks and where VISE looks: only one copy runs
 
+// The renderer lives in mods\speedo and is loaded from here, by whichever copy of this file loads first (mods\ for
+// ViceHook, bin\plugins\ for VISE). A SpeedoHUD.dll left loose in mods by 1.0.8 or older is loaded by the runner
+// itself before this, and then that one stays.
+static void LoadRenderer(HMODULE module) {
+    if (GetModuleHandleA("SpeedoHUD.dll")) return;
+    char dir[MAX_PATH], path[MAX_PATH + 48];
+    if (!GetModuleFileNameA(module, dir, sizeof dir)) return;
+    char* slash = strrchr(dir, '\\');
+    if (!slash) return;
+    slash[1] = 0;
+    static const char* where[] = {"speedo\\SpeedoHUD.dll", "..\\..\\mods\\speedo\\SpeedoHUD.dll"};
+    for (const char* w : where) {
+        snprintf(path, sizeof path, "%s%s", dir, w);
+        char full[MAX_PATH];
+        if (!GetFullPathNameA(path, sizeof full, full, nullptr)) continue;
+        if (GetFileAttributesA(full) != INVALID_FILE_ATTRIBUTES && LoadLibraryA(full)) return;
+    }
+}
+
 BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
+        LoadRenderer(module);
         // without these five the mod can't read the game: stay loaded and do nothing
         HMODULE hook = GetModuleHandleA("ViceHook.dll");
         static const char* need[] = {"scriptRegister", "scriptWait", "nativeInit", "nativePush64", "nativeCall"};

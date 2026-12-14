@@ -928,8 +928,14 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
         GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCSTR)&DllMain, &pin);
         GetModuleFileNameA(module, g_dir, sizeof g_dir);
         char* slash = strrchr(g_dir, '\\');
-        if (slash) strcpy_s(slash + 1, g_dir + sizeof g_dir - (slash + 1), "speedo\\");
         char path[MAX_PATH];
+        // the files are beside this DLL (mods\speedo, where Speedometer.asi loads it from), or, as up to 1.0.8,
+        // in speedo\ below it (loose in mods, loaded by the runner)
+        if (slash) {
+            slash[1] = 0;
+            snprintf(path, sizeof path, "%shud.bin", g_dir);
+            if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) strcpy_s(slash + 1, g_dir + sizeof g_dir - (slash + 1), "speedo\\");
+        }
         snprintf(path, sizeof path, "%shud.log", g_dir);
         DeleteFileA(path);
         HANDLE t = CreateThread(nullptr, 0, Start, nullptr, 0, nullptr);

@@ -17,7 +17,7 @@ exit /b %ERRORLEVEL%
 # It copies files into the LarpCity folder and nothing else: no downloads, no registry, no admin rights.
 
 $ErrorActionPreference = 'Stop'
-$Version = '1.0.8'
+$Version = '1.0.9'
 $Here    = Split-Path -Parent $env:LSP_SELF
 $Files   = Join-Path $Here 'files'
 $Mode    = "$env:LSP_A1".ToLower()
@@ -135,7 +135,7 @@ function Ask($question, $choices) {
 
 # $setup: 'keep' (settings stay as they are), 'classic' (the original dials on every vehicle) or 'custom' (asks)
 function Install($root, $setup) {
-    foreach ($need in 'mods\SpeedoHUD.dll', 'mods\Speedometer.asi', 'mods\speedo\hud.bin', 'mods\speedo\hud.ini', 'vicehook\ViceHook.dll') {
+    foreach ($need in 'mods\speedo\SpeedoHUD.dll', 'mods\Speedometer.asi', 'mods\speedo\hud.bin', 'mods\speedo\hud.ini', 'vicehook\ViceHook.dll') {
         if (-not (Test-Path -LiteralPath (Join-Path $Files $need))) { Fail "the installer's own file 'files\$need' is missing. Extract the whole zip first, then run this again." }
     }
     if (Test-GameRunning $root) { Fail 'the game is running. Close it and run this again.' }
@@ -168,11 +168,19 @@ function Install($root, $setup) {
             Put (Join-Path $Files 'vicehook\ViceHook.dll') (Join-Path $mods 'ViceHook.dll')
             Put (Join-Path $Files 'vicehook\ViceHook-LICENSE.txt') (Join-Path $mods 'ViceHook-LICENSE.txt')
         }
-        $now = @('mods\SpeedoHUD.dll', 'mods\Speedometer.asi')      # what this version installs, for the list kept in mods\speedo
-        Put (Join-Path $Files 'mods\SpeedoHUD.dll') (Join-Path $mods 'SpeedoHUD.dll')
-        Put (Join-Path $Files 'mods\Speedometer.asi') (Join-Path $mods 'Speedometer.asi')
+        # The plugin goes where the script hook looks: bin\plugins for VISE, mods for ViceHook. Everything else is in mods\speedo.
+        $now = @()                                                  # what this version installs, for the list kept in mods\speedo
         $visePlugin = Join-Path $root 'bin\plugins\Speedometer.asi'
-        if ($hasVise -or (Test-Path -LiteralPath $visePlugin)) { Put (Join-Path $Files 'mods\Speedometer.asi') $visePlugin; $now += 'bin\plugins\Speedometer.asi' }
+        $hookPlugin = Join-Path $mods 'Speedometer.asi'
+        if ($hasVise) { Put (Join-Path $Files 'mods\Speedometer.asi') $visePlugin; $now += 'bin\plugins\Speedometer.asi' }
+        if ($hasViceHook -or -not $hasVise) { Put (Join-Path $Files 'mods\Speedometer.asi') $hookPlugin; $now += 'mods\Speedometer.asi' }
+        # Left loose in mods by 1.0.8 or older: the renderer (now mods\speedo\SpeedoHUD.dll; an old one would load first and
+        # not match the new artwork), and with VISE alone the plugin copy that only ViceHook uses.
+        $loose = @((Join-Path $mods 'SpeedoHUD.dll'))
+        if ($hasVise -and -not $hasViceHook) { $loose += $hookPlugin }
+        foreach ($f in $loose) {
+            if (Test-Path -LiteralPath $f -PathType Leaf) { Remove-Item -LiteralPath $f -Force; Say "  removed    $f (moved: no longer needed here)" }
+        }
 
         $speedo = Join-Path $mods 'speedo'
         $ini = Join-Path $speedo 'hud.ini'

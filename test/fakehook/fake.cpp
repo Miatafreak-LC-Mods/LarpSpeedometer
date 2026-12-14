@@ -4,7 +4,7 @@
 #include <cstdio>
 #define X extern "C" __declspec(dllexport)
 static uint64_t g_ret[16];
-X void scriptRegister(HMODULE, void (*)()) { puts("  hook: scriptRegister called"); }
+X void scriptRegister(HMODULE, void (*)()) { puts("  hook: scriptRegister called"); fflush(stdout); }
 X void scriptUnregister(HMODULE) {}
 X void scriptWait(DWORD) {}
 X void nativeInit(uint64_t) {}
