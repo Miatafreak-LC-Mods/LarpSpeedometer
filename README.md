@@ -15,6 +15,8 @@
 - **Tachometer**: engine RPM (normalized idle to limiter) and current gear (R in reverse, N at a standstill), read from game memory.
   - Requires game build Xbox Series 1.0.2.1.
   - On other builds it falls back to a simulated six-speed model derived from vehicle speed.
+- **Shift light**: seven lamps above the tachometer light in sequence (green, amber, red) over the upper rev range and flash red at the limiter.
+- **Start-up sweep**: on entering a vehicle, both needles sweep to the end of the scale and back.
 - **Condition indicator**: arc gauge for vehicle health beside the speedometer.
 - **Themes per vehicle class**: the dials change with the class of the vehicle you drive (the scanner's Type), each with its own tachometer scale, speedometer range and needle.
 
@@ -43,6 +45,8 @@
   | `led` | `auto` / `on` / `off` | LED readouts: as the theme says, on every vehicle, or never |
   | `led_color` | RRGGBB | LED colour, default `FF281E` |
   | `speed_range` | `auto`, `theme` | `auto`: the speedometer's range follows the vehicle's top speed as the game estimates it. `theme`: each look keeps its own fixed range |
+  | `shift_light` | 1 / 0 | shift light above the tachometer |
+  | `sweep` | 1 / 0 | needle sweep on entering a vehicle |
   | `speed_max`, `tach_max`, `tach_red` | numbers | scale of `hud.bin`, if you replace its artwork |
 
   Class numbers known so far: 3 Sedan, 4 SUV, 5 Muscle, 6 Sport, 20 Truck, 29 Pickup. The plugin logs `vehicle model ... class N` each time you enter a vehicle, which gives the number of any other class.
@@ -75,9 +79,9 @@ The mod needs one script hook: ViceHook **or** VISE (two different script hooks)
 
 | Option # | Download | Description |
 |---|---|---|
-| 1 | `LarpSpeedometer-1.0.9-installer.zip` | **Automatic install.** Detects your setup and installs the right files: the mod only if you already have VISE or ViceHook, or the mod plus ViceHook 0.9.0 if you have no script hook.<br><br>Extract the zip and run `Install-LarpSpeedometer.cmd`. |
-| 2 | `LarpSpeedometer-1.0.9.zip` | **Manual install.** Mod only. Use it if you already have VISE (`bin\vise_core.dll`) or ViceHook (`mods\ViceHook.dll`); your script hook is left alone. VISE is what [GTA 6 Custom Radio Station](https://github.com/kunaiss/GTA-6-Custom-Radio-Station) installs. |
-| 3 | `LarpSpeedometer-1.0.9-with-ViceHook.zip` | **Manual install.** Mod plus ViceHook 0.9.0. Use it only if you have no script hook. |
+| 1 | `LarpSpeedometer-1.0.10-installer.zip` | **Automatic install.** Detects your setup and installs the right files: the mod only if you already have VISE or ViceHook, or the mod plus ViceHook 0.9.0 if you have no script hook.<br><br>Extract the zip and run `Install-LarpSpeedometer.cmd`. |
+| 2 | `LarpSpeedometer-1.0.10.zip` | **Manual install.** Mod only. Use it if you already have VISE (`bin\vise_core.dll`) or ViceHook (`mods\ViceHook.dll`); your script hook is left alone. VISE is what [GTA 6 Custom Radio Station](https://github.com/kunaiss/GTA-6-Custom-Radio-Station) installs. |
+| 3 | `LarpSpeedometer-1.0.10-with-ViceHook.zip` | **Manual install.** Mod plus ViceHook 0.9.0. Use it only if you have no script hook. |
 
 Do not use option 3 if you already have VISE or ViceHook: two script hooks conflict.
 

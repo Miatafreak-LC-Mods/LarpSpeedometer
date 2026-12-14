@@ -18,6 +18,7 @@ struct SpeedoState {
     uint32_t vehClass;       // the game's vehicle class + 1 (the scanner's Type), or 0 when not known
     float    topMph;         // the game's estimate of this vehicle's top speed, or 0 when not known
     int32_t  gears;          // how many forward gears this vehicle has, or 0 when not known
+    uint32_t entered;        // counts up each time the player gets into a vehicle from on foot (the needles' start-up sweep)
 };
 static const uint32_t kSpeedoMagic = 0x53504430;   // 'SPD0'
 

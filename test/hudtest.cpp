@@ -77,11 +77,16 @@ int main(int argc, char** argv) {
     st->magic = kSpeedoMagic; st->inCar = 1; st->mph = 67; st->mphRate = 6; st->condition = 0.72f; st->rpm = 1.0f; st->gear = 4;
     { char c[8]; if (GetEnvironmentVariableA("LARP_TEST_CLASS", c, sizeof c)) st->vehClass = atoi(c) + 1;
       if (GetEnvironmentVariableA("LARP_TEST_TOP", c, sizeof c)) st->topMph = (float)atof(c);
-      if (GetEnvironmentVariableA("LARP_TEST_MPH", c, sizeof c)) st->mph = (float)atof(c); }
+      if (GetEnvironmentVariableA("LARP_TEST_MPH", c, sizeof c)) st->mph = (float)atof(c);
+      if (GetEnvironmentVariableA("LARP_TEST_RPM", c, sizeof c)) st->rpm = (float)atof(c); }
+    int frames = 90, enterAt = -1;
+    { char c[8]; if (GetEnvironmentVariableA("LARP_TEST_FRAMES", c, sizeof c)) frames = atoi(c);
+      if (GetEnvironmentVariableA("LARP_TEST_ENTER", c, sizeof c)) enterAt = atoi(c); }
     strcpy_s(st->heading, "NE");
 
     UINT lastIndex = 0;
-    for (int frame = 0; frame < 90; frame++) {
+    for (int frame = 0; frame < frames; frame++) {
+        if (frame == enterAt) st->entered++;
         st->scriptTick = GetTickCount();
         UINT i = sc->GetCurrentBackBufferIndex();
         ID3D12Resource* back; CHECK(sc->GetBuffer(i, IID_PPV_ARGS(&back)));

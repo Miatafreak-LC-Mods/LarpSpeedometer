@@ -236,6 +236,8 @@ static Layout                g_lay[2] = {{0, 0, 1, true}, {0, 0, 1, true}};
 // themes\<name>.bin with <name>.ini, loaded for the vehicle classes (the scanner's Type) that use them.
 struct Look { bool ok; char name[24]; float needle[3], tachMax, tachRed, speedMax, background; bool led;   // background: 0..1, or -1 = hud.ini's
               int speedSteps; float numSize, numR, numAdv, num[3], numRed[3], speedRed; bool numShadow; };  // the speedometer's numbers
+static bool                  g_sweep = true;       // hud.ini sweep: the needles swing to the end and back when you get in
+static bool                  g_shiftLight = true;  // hud.ini shift_light: a row of lamps over the tachometer that fills towards the limit
 static bool                  g_autoRange = true;   // hud.ini speed_range: auto = the dial's range follows the vehicle's top speed
 static Look                  g_looks[kMaxLooks];
 static int                   g_lookCount = 1;
@@ -247,6 +249,8 @@ static ID3D12Resource*       g_atlasN[kMaxLooks];
 static bool                  g_edit = false;
 static int                   g_sel = 0;
 static const char*           kLayName[2] = {"speedo", "tach"};
+
+static const float kLampGreen[3] = {0.25f, 0.95f, 0.30f}, kLampAmber[3] = {1.f, 0.72f, 0.10f}, kLampRed[3] = {1.f, 0.16f, 0.10f};
 
 static const char kShader[] = R"(
 cbuffer C : register(b0) { float4 c0; float4 c1; float4 c2; };   // c0: vpW vpH hdrMode nits   c1: needleAngle arcFrac tachAngle unitsPerPixel   c2: needle rgb, tach unitsPerPixel
@@ -286,7 +290,14 @@ float needle(float2 p, float ang, float px, float grow) {
 
 float4 ps(VO i) : SV_Target {
     float3 rgb; float a;
-    if (i.mode > 2.5) {                       // plain colour (the frame shown while arranging)
+    if (i.mode > 3.5) {                       // a round lamp; uv: 1 = its edge, the quad goes further out for the glow of a lit one (mode 5)
+        float r = length(i.uv);
+        bool lit = i.mode > 4.5;
+        float core = saturate(0.5 - (r - 1) / max(fwidth(r), 0.0001));
+        float glow = lit ? 0.5 * exp(-3.2 * max(r - 1, 0)) * saturate((2.4 - r) / 0.5) : 0;
+        rgb = lit ? lerp(i.col.rgb + 0.45 * (1 - i.col.rgb), i.col.rgb, saturate(r * 1.2)) : i.col.rgb;
+        a = max(core, glow) * i.col.a;
+    } else if (i.mode > 2.5) {                // plain colour (the frame shown while arranging)
         rgb = i.col.rgb; a = i.col.a;
     } else if (i.mode < 0.5) {                // a piece of the atlas (premultiplied), tinted
         float4 t = T.Sample(S, i.uv);
@@ -477,6 +488,8 @@ static bool Init(ID3D12CommandQueue* queue) {
     readLook(g_looks[0], ini, false);
     g_looks[0].ok = true; strcpy_s(g_looks[0].name, "hud.bin");
     char lm[8];
+    g_sweep = GetPrivateProfileIntA("hud", "sweep", 1, ini) != 0;
+    g_shiftLight = GetPrivateProfileIntA("hud", "shift_light", 1, ini) != 0;
     GetPrivateProfileStringA("hud", "speed_range", "auto", lm, sizeof lm, ini);
     g_autoRange = _stricmp(lm, "theme") != 0 && strcmp(lm, "0") != 0;
     GetPrivateProfileStringA("hud", "led", "auto", lm, sizeof lm, ini);
@@ -712,6 +725,19 @@ static void Draw(IDXGISwapChain* sc) {
     DWORD age = nowMs - st->scriptTick;
     bool want = st->magic == kSpeedoMagic && st->inCar && age < 700;
     EditKeys(dt);
+    // the start-up sweep: when the player gets in, both needles swing to the end of the scale and back, as a real cluster's
+    // self-test does. sw is how far along the scale that puts them (0..1); a needle never reads less than its real value.
+    static uint32_t seenEnter = st->entered;
+    static float sweepT = 99.f;
+    if (st->entered != seenEnter) { seenEnter = st->entered; if (g_sweep && st->magic == kSpeedoMagic) sweepT = 0; }
+    sweepT += dt;
+    float sw = 0;
+    {
+        const float wait = 0.18f, up = 0.50f, hold = 0.06f, down = 0.62f;
+        auto ease = [](float x) { x = x < 0 ? 0 : x > 1 ? 1 : x; return x * x * (3 - 2 * x); };
+        const float t = sweepT - wait;
+        if (t > 0 && t < up + hold + down) sw = t < up ? ease(t / up) : t < up + hold ? 1.f : 1.f - ease((t - up - hold) / down);
+    }
     alpha += (want || g_edit ? dt : -dt) / 0.2f;       // while arranging, the dials show on foot too
     if (alpha > 1) alpha = 1;
     if (alpha <= 0) { alpha = 0; pos = 0; vel = 0; return; }
@@ -827,6 +853,22 @@ static void Draw(IDXGISwapChain* sc) {
             n = Quad(v, n, tx0, ty0, tx0 + th, ty0 + th, 0, tv0, 0.5f, tv1, 1, 1, 1, tachAlpha * bgOp, 0);
         n = Quad(v, n, tx0, ty0, tx0 + th, ty0 + th, 0.5f, tv0, 1, tv1, 1, 1, 1, tachAlpha, 0);
         n = Quad(v, n, tx0, ty0, tx0 + th, ty0 + th, (tx0 - tcx) / Rt, (ty0 - tcy) / Rt, (tx0 + th - tcx) / Rt, (ty0 + th - tcy) / Rt, 1, 1, 1, tachAlpha, 2);
+        if (g_shiftLight) {
+            // the shift light: seven lamps in an arc over the dial, lit one after another over the last third of the revs
+            // (green, amber, red); at the limit all of them flash red. The sweep lights them too.
+            float rev = (rpmPos - kIdle) / (kShift - kIdle);
+            const bool limit = want && rev >= 0.965f && sw < 0.01f;
+            if (sw > rev) rev = sw;
+            const bool flashOn = fmod(now, 0.14) < 0.07;
+            const float d = 0.044f * Rt;
+            for (int i = 0; i < 7; i++) {
+                const float a = (117.f - 9.f * i) * 0.01745329f, lx = tcx + 1.13f * Rt * cosf(a), ly = tcy - 1.13f * Rt * sinf(a);
+                const bool on = limit ? flashOn : rev >= 0.62f + 0.05f * i;
+                const float* c = limit || i >= 5 ? kLampRed : i >= 3 ? kLampAmber : kLampGreen;
+                if (on) n = Quad(v, n, lx - 2.4f * d, ly - 2.4f * d, lx + 2.4f * d, ly + 2.4f * d, -2.4f, -2.4f, 2.4f, 2.4f, c[0], c[1], c[2], tachAlpha, 5);
+                else    n = Quad(v, n, lx - 1.2f * d, ly - 1.2f * d, lx + 1.2f * d, ly + 1.2f * d, -1.2f, -1.2f, 1.2f, 1.2f, 0.05f, 0.05f, 0.06f, tachAlpha * (0.30f + 0.45f * bgOp), 4);
+            }
+        }
         if (gearKnown) {
             // the game holds reverse while the car stands on the brake: that reads as N, and as R once it moves
             char g[2] = {shownGear == -1 ? (st->mph < 1.5f ? 'N' : 'R') : (char)('0' + shownGear), 0};
@@ -863,9 +905,10 @@ static void Draw(IDXGISwapChain* sc) {
 
     const bool hdr = c.colorSpace == (UINT)DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
     const bool srgbTarget = bd.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || bd.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
-    const float angle = (225.f - 270.f * shown / range) * 0.01745329f;
+    const float shownFrac = shown / range > sw ? shown / range : sw, rpmFrac = rpmPos > sw ? rpmPos : sw;
+    const float angle = (225.f - 270.f * shownFrac) * 0.01745329f;
     float consts[12] = {W, H, hdr ? 1.f : srgbTarget ? 2.f : 0.f, g_nits,
-                        angle, cond < 0 ? 0 : cond > 1 ? 1 : cond, (225.f - 270.f * rpmPos) * 0.01745329f, 1.f / R,
+                        angle, cond < 0 ? 0 : cond > 1 ? 1 : cond, (225.f - 270.f * rpmFrac) * 0.01745329f, 1.f / R,
                         L.needle[0], L.needle[1], L.needle[2], 1.f / Rt};
 
     s.alloc->Reset();

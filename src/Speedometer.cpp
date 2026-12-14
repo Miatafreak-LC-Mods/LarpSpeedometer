@@ -276,6 +276,8 @@ static Part  g_arc[kArcs];
 static float g_canvasW = 1.22f;             // canvas width / height
 static bool  g_loaded = false;
 
+static uint32_t g_entered = 0;             // times the player got into a vehicle from on foot
+
 static bool LoadTextures() {
     g_face = createTexture("speedo\\face.png");
     if (g_face < 0) return false;
@@ -407,6 +409,7 @@ static void ScriptMain() {
             if (!inCar) { g_vehClass = 0; g_topMph = 0; g_gears = 0; }
             uint64_t id = inCar ? ((uint64_t)veh.a ^ ((uint64_t)veh.b << 32)) : 0;
             if (id != lastVeh) {
+                if (inCar && lastVeh == 0) g_entered++;
                 lastVeh = id;
                 if (inCar) {
                     const unsigned cls = (unsigned)vh::invoke<Hash>(0xB9A1D69F41F0839Eull, veh);   // VEHICLE::GET_VEHICLE_CLASS, the scanner's Type
@@ -485,6 +488,7 @@ static void ScriptMain() {
             else if (gear == -1 && fwdGear > 0) gear = fwdGear;
             shared->gear = gear;
             shared->vehClass = inCar ? g_vehClass : 0;
+            shared->entered = g_entered;
             shared->topMph = g_topMph;
             shared->gears = g_gears;
             strncpy_s(shared->heading, heading, _TRUNCATE);
